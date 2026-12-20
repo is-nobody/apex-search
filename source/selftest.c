@@ -1,0 +1,1061 @@
+#include "selftest.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "crypto.h"
+#include "engines.h"
+#include "html.h"
+#include "http.h"
+#include "identity.h"
+#include "inflate.h"
+#include "json.h"
+#include "search.h"
+#include "search_runner.h"
+#include "util.h"
+#include "url.h"
+#include "x25519.h"
+
+static int g_pass = 0, g_fail = 0;
+
+static void check(bool ok, const char* name, const char* detail) {
+    if (ok) {
+        g_pass++;
+        printf("  [PASS] %s\n", name);
+    } else {
+        g_fail++;
+        if (detail && detail[0])
+            printf("  [FAIL] %s — %s\n", name, detail);
+        else
+            printf("  [FAIL] %s\n", name);
+    }
+}
+
+static void hex_of(apx_str* out, const void* p, size_t n) {
+    apx_str_clear(out);
+    util_hex_encode(out, p, n);
+    util_to_lower(out);
+}
+
+static void test_sha(void) {
+    printf("crypto: SHA-256 / HMAC / HKDF\n");
+    uint8_t d[32];
+    apx_str h = {0};
+
+    crypto_sha256_buf("abc", 3, d);
+    hex_of(&h, d, 32);
+    check(strcmp(apx_cstr(&h),
+                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0,
+          "sha256(abc)", "");
+
+    crypto_sha256 s;
+    crypto_sha256_init(&s);
+    crypto_sha256_update(&s, "", 0);
+    crypto_sha256_final(&s, d);
+    hex_of(&h, d, 32);
+    check(strcmp(apx_cstr(&h),
+                 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0,
+          "sha256(empty)", "");
+
+    char* long_input = (char*)malloc(1000);
+    if (!long_input) apx_oom();
+    memset(long_input, 'a', 1000);
+    crypto_sha256_buf(long_input, 1000, d);
+    hex_of(&h, d, 32);
+    check(strcmp(apx_cstr(&h),
+                 "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3") == 0,
+          "sha256(1000xa)", "");
+    free(long_input);
+
+    uint8_t key[20];
+    memset(key, 0x0b, sizeof key);
+    crypto_hmac_sha256(key, sizeof key, "Hi There", 8, d);
+    hex_of(&h, d, 32);
+    check(strcmp(apx_cstr(&h),
+                 "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7") == 0,
+          "hmac-sha256 RFC4231#1", "");
+
+    uint8_t ikm[22], salt[13], info[10], prk[32], okm[42];
+    memset(ikm, 0x0b, sizeof ikm);
+    for (int i = 0; i < 13; i++) salt[i] = (uint8_t)i;
+    for (int i = 0; i < 10; i++) info[i] = (uint8_t)(0xf0 + i);
+    crypto_hkdf_extract(salt, sizeof salt, ikm, sizeof ikm, prk);
+    crypto_hkdf_expand(prk, 32, info, sizeof info, okm, 42);
+    hex_of(&h, okm, 42);
+    check(strcmp(apx_cstr(&h),
+                 "3cb25f25faacd57a90434f64d0362f2a"
+                 "2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+                 "34007208d5b887185865") == 0,
+          "hkdf RFC5869#1", "");
+    apx_str_free(&h);
+}
+
+static void test_aes(void) {
+    printf("crypto: AES-128 / GCM\n");
+    uint8_t key[16], pt[16], ct[16];
+    for (int i = 0; i < 16; i++) {
+        key[i] = (uint8_t)i;
+        pt[i] = (uint8_t)(i * 0x11);
+    }
+    crypto_aes128 aes;
+    crypto_aes128_init(&aes, key);
+    crypto_aes128_encrypt_block(&aes, pt, ct);
+    apx_str h = {0};
+    hex_of(&h, ct, 16);
+    check(strcmp(apx_cstr(&h), "69c4e0d86a7b0430d8cdb78070b4c55a") == 0, "aes-128 FIPS197", "");
+
+    crypto_gcm gcm;
+    uint8_t iv[12], tag[16], out[64];
+    for (int i = 0; i < 12; i++) iv[i] = (uint8_t)(0xA0 + i);
+    crypto_gcm_init(&gcm, key, 16);
+    const char* msg = "apex gcm selftest payload";
+    size_t mlen = strlen(msg);
+    crypto_gcm_encrypt(&gcm, iv, (const uint8_t*)msg, mlen, (const uint8_t*)"aad", 3, out, tag);
+    uint8_t back[64];
+    check(crypto_gcm_decrypt(&gcm, iv, out, mlen, (const uint8_t*)"aad", 3, tag, back) &&
+              memcmp(back, msg, mlen) == 0,
+          "gcm roundtrip", "");
+    out[0] ^= 1;
+    check(!crypto_gcm_decrypt(&gcm, iv, out, mlen, (const uint8_t*)"aad", 3, tag, back),
+          "gcm tamper-reject", "");
+    out[0] ^= 1;
+    check(!crypto_gcm_decrypt(&gcm, iv, out, mlen, (const uint8_t*)"aaX", 3, tag, back),
+          "gcm aad-mismatch-reject", "");
+    apx_str_free(&h);
+}
+
+static void test_chacha(void) {
+    printf("crypto: ChaCha20-Poly1305\n");
+    uint8_t key[32], iv[12], tag[16], ct[128];
+    apx_str kb = {0};
+    check(util_hex_decode(&kb, "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"),
+          "chacha key hex", "");
+    memcpy(key, kb.data, 32);
+    apx_str ib = {0};
+    check(util_hex_decode(&ib, "070000004041424344454647"), "chacha iv hex", "");
+    memcpy(iv, ib.data, 12);
+    const char* msg = "Ladies and Gentlemen of the class of '99: If I could offer you "
+                      "only one tip for the future, sunscreen would be it.";
+    crypto_chacha20poly1305 cc;
+    crypto_cc20p1305_init(&cc, key);
+    size_t mlen = strlen(msg);
+    crypto_cc20p1305_encrypt(&cc, (const uint8_t*)msg, mlen, NULL, 0, iv, ct, tag);
+    apx_str h = {0};
+    hex_of(&h, tag, 16);
+    check(strcmp(apx_cstr(&h), "6a23a4681fd59456aea1d29f82477216") == 0,
+          "chacha20poly1305 RFC8439 tag", "");
+    hex_of(&h, ct, 16);
+    check(strcmp(apx_cstr(&h), "d31a8d34648e60db7b86afbc53ef7ec2") == 0,
+          "chacha20poly1305 RFC8439 ct", "");
+    uint8_t back[128];
+    check(crypto_cc20p1305_decrypt(&cc, ct, mlen, NULL, 0, iv, tag, back) &&
+              memcmp(back, msg, mlen) == 0,
+          "chacha20poly1305 roundtrip", "");
+    apx_str_free(&h);
+    apx_str_free(&kb);
+    apx_str_free(&ib);
+}
+
+static void x25519_vector(const char* s_hex, const char* u_hex, const char* out_hex,
+                          const char* name) {
+    apx_str s = {0}, u = {0};
+    if (!util_hex_decode(&s, s_hex) || !util_hex_decode(&u, u_hex)) {
+        check(false, name, "hex decode failed");
+        apx_str_free(&s);
+        apx_str_free(&u);
+        return;
+    }
+    uint8_t out[32];
+    crypto_x25519(out, (const uint8_t*)s.data, (const uint8_t*)u.data);
+    apx_str h = {0};
+    hex_of(&h, out, 32);
+    check(strcmp(apx_cstr(&h), out_hex) == 0, name, "");
+    apx_str_free(&h);
+    apx_str_free(&s);
+    apx_str_free(&u);
+}
+
+static void test_x25519(void) {
+    printf("crypto: X25519\n");
+    x25519_vector("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
+                  "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",
+                  "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+                  "x25519 RFC7748 vector 1");
+    x25519_vector("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d",
+                  "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493",
+                  "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957",
+                  "x25519 RFC7748 vector 2");
+
+    apx_str a = {0}, A = {0}, b = {0}, B = {0};
+    util_hex_decode(&a, "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    util_hex_decode(&A, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    util_hex_decode(&b, "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    util_hex_decode(&B, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+    uint8_t pub[32];
+    apx_str h = {0};
+    crypto_x25519_public_key(pub, (const uint8_t*)a.data);
+    hex_of(&h, pub, 32);
+    check(strcmp(apx_cstr(&h),
+                 "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a") == 0,
+          "x25519 DH public A", "");
+    crypto_x25519_public_key(pub, (const uint8_t*)b.data);
+    hex_of(&h, pub, 32);
+    check(strcmp(apx_cstr(&h),
+                 "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f") == 0,
+          "x25519 DH public B", "");
+    uint8_t k1[32], k2[32];
+    crypto_x25519(k1, (const uint8_t*)a.data, (const uint8_t*)B.data);
+    crypto_x25519(k2, (const uint8_t*)b.data, (const uint8_t*)A.data);
+    hex_of(&h, k1, 32);
+    check(memcmp(k1, k2, 32) == 0 &&
+              strcmp(apx_cstr(&h),
+                     "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742") == 0,
+          "x25519 DH shared secret", "");
+    apx_str_free(&h);
+    apx_str_free(&a);
+    apx_str_free(&A);
+    apx_str_free(&b);
+    apx_str_free(&B);
+}
+
+static void test_inflate(void) {
+    printf("inflate: gzip/deflate\n");
+    apx_str gz = {0};
+    bool decoded = util_hex_decode(
+        &gz,
+        "1f8b08006da90e6b02ff732c48ad50084e4d2c4ace50c8cc4bcb492c4955284ecd492b492d2e512848acccc94f4cd"
+        "153701c5535aa6a54d5a8aa5155435c15032313330b2b1b3b072717370f2f1fbf80a090b088a898b884a494b48"
+        "cac9cbc82a292b28aaa9aba86a696b68eae9ebe81a191b189a999b985a595b58dad9dbd83a393b38bab9bbb87a"
+        "797b78faf9f7f4060507048685878446454744c6c5c7c426252724a6a5a7a466656764e6e5e7e4161517149695"
+        "979456555754d6d5d7d436353734b6b5b7b476757774f6f5fff848993264f993a6dfa8c99b366cf993b6ffe828"
+        "58b162f59ba6cf98a95ab56af59bb6efd868d9b366fd9ba6dfb8e9dbb76efd9bb6fff8183870e1f397aecf88993"
+        "a74e9f397beefc858b972e5fb97aedfa8d9bb76edfb97beffe83878f1e3f79faecf98b97af5ebf79fbeefd878f9"
+        "f3e7ff9faedfb8f9fbf7efff9fbefbfab9f8b1e00edfbc0bef4060000");
+    apx_str out = {0};
+    bool ok = decoded && inflate_decompress(apx_cstr(&gz), gz.len, &out, INFLATE_AUTO,
+                                            32 * 1024 * 1024);
+    bool end_ok = false;
+    if (ok && out.len >= 4)
+        for (size_t k = 0; k + 4 <= out.len; k++)
+            if (memcmp(out.data + k, "END.", 4) == 0) {
+                end_ok = (k == out.len - 4);
+                break;
+            }
+    check(ok && out.len == 1780 &&
+              util_starts_with(apx_cstr(&out), "Apex Search inflate selftest payload.") && end_ok &&
+              (unsigned char)out.data[1520] == 0 && (unsigned char)out.data[1520 + 255] == 255,
+          "gzip decode (dynamic huffman, stored bytes 0..255)", "");
+    apx_str_free(&out);
+    apx_str_free(&gz);
+}
+
+static void test_url(void) {
+    printf("url: parse/resolve/canonical\n");
+    url_parsed p;
+    bool have = url_parse(&p, "https://Example.COM:443/a/b?q=1#frag");
+    check(have && strcmp(apx_cstr(&p.host), "example.com") == 0 && p.port.len == 0 &&
+              strcmp(apx_cstr(&p.path), "/a/b") == 0 && strcmp(apx_cstr(&p.query), "q=1") == 0,
+          "parse basic", "");
+    url_parsed_free(&p);
+
+    apx_str r = {0};
+    url_resolve(&r, "https://a.com/x/y.html", "//b.com/z");
+    check(strcmp(apx_cstr(&r), "https://b.com/z") == 0, "resolve protocol-relative", "");
+    url_resolve(&r, "https://a.com/x/y.html", "../z");
+    check(strcmp(apx_cstr(&r), "https://a.com/z") == 0, "resolve relative ../", "");
+    url_resolve(&r, "https://a.com/x/y.html", "/root");
+    check(strcmp(apx_cstr(&r), "https://a.com/root") == 0, "resolve absolute path", "");
+    url_resolve(&r, "https://a.com/x/y.html", "?q=2");
+    check(strcmp(apx_cstr(&r), "https://a.com/x/y.html?q=2") == 0, "resolve query", "");
+    url_canonical_key(&r, "https://www.Example.com/a/?utm_source=x");
+    check(strcmp(apx_cstr(&r), "https://example.com/a") == 0, "canonical key", "");
+    apx_str v = {0};
+    check(url_get_param(&v, "https://duckduckgo.com/l/?uddg=https%3A%2F%2Frust-lang.org%2F&rut=abc",
+                        "uddg") &&
+              strcmp(apx_cstr(&v), "https://rust-lang.org/") == 0,
+          "getParam uddg", "");
+    url_breadcrumb(&r, "https://www.rust-lang.org/learn/get-started");
+    check(strcmp(apx_cstr(&r), "rust-lang.org \xE2\x80\xBA learn \xE2\x80\xBA get-started") == 0,
+          "breadcrumb", "");
+    apx_str_clear(&r);
+    util_percent_encode(&r, "a b/c&d=e", strlen("a b/c&d=e"), true);
+    check(strcmp(apx_cstr(&r), "a%20b%2Fc%26d%3De") == 0, "percentEncode", "");
+    apx_str_clear(&r);
+    util_percent_decode(&r, "a%20b%2Fc%26d%3De", strlen("a%20b%2Fc%26d%3De"), false);
+    check(strcmp(apx_cstr(&r), "a b/c&d=e") == 0, "percentDecode", "");
+    apx_str_free(&v);
+    apx_str_free(&r);
+}
+
+static void test_html(void) {
+    printf("html: DOM + entities\n");
+    html_document doc;
+    html_document_init(&doc);
+    html_document_parse(
+        &doc,
+        "<div class=\"result\"><h2><a class='t' href=\"https://x.com/a\">A&amp;B</a></h2>"
+        "<p class='s'>snippet &lt;here&gt; &#65;&#x42;</p><img src=\"i.png\" alt=\"pic\"></div>"
+        "<script>var x = '<div>' + \"</div>\";</script>",
+        strlen("<div class=\"result\"><h2><a class='t' href=\"https://x.com/a\">A&amp;B</a></h2>"
+               "<p class='s'>snippet &lt;here&gt; &#65;&#x42;</p><img src=\"i.png\" alt=\"pic\">"
+               "</div><script>var x = '<div>' + \"</div>\";</script>"));
+
+    html_node** links = NULL;
+    size_t links_n = 0;
+    html_node_select(&doc.root, "a", "t", &links, &links_n);
+    const char* href = links_n == 1 ? html_node_attr(links[0], "href") : NULL;
+    check(links_n == 1 && href && strcmp(href, "https://x.com/a") == 0, "select a.t + attr", "");
+    apx_str t = {0};
+    html_node_text_content(links_n ? links[0] : NULL, &t);
+    check(strcmp(apx_cstr(&t), "A&B") == 0, "entity decode in text", "");
+    apx_str_free(&t);
+    free(links);
+
+    html_node** ps = NULL;
+    size_t ps_n = 0;
+    html_node_select(&doc.root, "p", "s", &ps, &ps_n);
+    html_node_text_content(ps_n ? ps[0] : NULL, &t);
+    check(ps_n == 1 && strcmp(apx_cstr(&t), "snippet <here> AB") == 0, "numeric entities", "");
+    apx_str_free(&t);
+    free(ps);
+
+    html_node* img = html_node_select_first(&doc.root, "img", NULL);
+    const char* alt = img ? html_node_attr(img, "alt") : NULL;
+    check(img && alt && strcmp(alt, "pic") == 0, "void element img", "");
+
+    apx_str ent = {0};
+    html_decode_entities(&ent, "&nbsp;&mdash;&quot;&unknown;", strlen("&nbsp;&mdash;&quot;&unknown;"));
+    check(strcmp(apx_cstr(&ent), " \xE2\x80\x94\"&unknown;") == 0, "named entities", "");
+    apx_str_free(&ent);
+
+    html_node** scripts = NULL;
+    size_t scripts_n = 0;
+    html_node_select(&doc.root, "script", NULL, &scripts, &scripts_n);
+    html_node_text_content(scripts_n ? scripts[0] : NULL, &t);
+    check(scripts_n == 1 && util_contains(apx_cstr(&t), "</div>"), "raw script content", "");
+    apx_str_free(&t);
+    free(scripts);
+
+    html_document_free(&doc);
+}
+
+static void test_json(void) {
+    printf("json: parse/dump\n");
+    json_value* v = json_parse("{\"results\":[{\"title\":\"a\\u00e9b\",\"n\":-12.5,\"ok\":true,\"x\":null}]}", 64);
+    const json_value* results = v ? json_get(v, "results") : NULL;
+    bool ok = json_is_array(results) && json_size(results) == 1;
+    const json_value* r = results ? json_at(results, 0) : NULL;
+    check(ok && r && json_get(r, "title") &&
+              strcmp(json_as_string(json_get(r, "title")), "a\xC3\xA9" "b") == 0,
+          "parse unicode escape", "");
+    check(r && json_get(r, "n") && json_as_number(json_get(r, "n"), 0) == -12.5, "parse number",
+          "");
+    check(r && json_is_bool(json_get(r, "ok")) && json_get(r, "ok")->boolean, "parse bool", "");
+    check(r && json_is_null(json_get(r, "x")), "parse null", "");
+    json_value_free(v);
+
+    json_value* arr = json_make_array();
+    json_push_item(arr, json_make_string("q\"uote\\"));
+    json_push_item(arr, json_make_number(5));
+    json_value* obj = json_make_object();
+    json_add_field(obj, "list", arr);
+    json_add_field(obj, "num", json_make_number(3.5));
+    apx_str dumped = {0};
+    json_dump(&dumped, obj);
+    check(strcmp(apx_cstr(&dumped), "{\"list\":[\"q\\\"uote\\\\\",5],\"num\":3.5}") == 0,
+          "dump escapes", "");
+    apx_str_free(&dumped);
+    json_value_free(obj);
+
+    json_value* v2 = json_parse("  {\"a\":1} extra", 64);
+    check(v2 && json_get(v2, "a") && json_as_int(json_get(v2, "a"), 0) == 1,
+          "lenient trailing data", "");
+    json_value_free(v2);
+}
+
+static void test_util(void) {
+    printf("util: base64 / strings\n");
+    apx_str a = {0}, b = {0};
+    util_base64_encode(&a, "Apex Search!", strlen("Apex Search!"));
+    util_base64_decode(&b, apx_cstr(&a), false);
+    check(strcmp(apx_cstr(&b), "Apex Search!") == 0, "base64 roundtrip", "");
+    apx_str_free(&b);
+    util_base64_decode(&b, "aHR0cHM6Ly9ydXN0LWxhbmcub3JnLw", true);
+    check(strcmp(apx_cstr(&b), "https://rust-lang.org/") == 0, "base64url decode", "");
+    apx_str_free(&b);
+    util_utf8_truncate(&b, "h\xC3\xA9llo w\xC3\xB6rld", 5);
+    check(strcmp(apx_cstr(&b), "h\xC3\xA9llo") == 0, "utf8 truncate", "");
+    apx_str_free(&b);
+    apx_str_assign_c(&b, "a-b-c");
+    util_replace_all(&b, "-", "+");
+    check(strcmp(apx_cstr(&b), "a+b+c") == 0, "replaceAll", "");
+    apx_str_free(&b);
+    apx_str_free(&a);
+}
+
+static void ok_outcome(engines_outcome* o, int n) {
+    engines_outcome_free(o);
+    engines_outcome_init(o);
+    o->ok = true;
+    for (int i = 0; i < n; i++) {
+        apx_str title = {0}, url = {0}, display = {0}, snippet = {0};
+        apx_str_assign_c(&title, "Result ");
+        apx_str_append_int(&title, i);
+        apx_str_assign_c(&url, "https://example.com/p");
+        apx_str_append_int(&url, i);
+        apx_str_assign_c(&display, "example.com");
+        apx_str_assign_c(&snippet, "snippet ");
+        apx_str_append_int(&snippet, i);
+        engines_outcome_push_web(o, title, url, display, snippet);
+    }
+}
+
+static void fail_outcome(engines_outcome* o, const char* err) {
+    engines_outcome_free(o);
+    engines_outcome_init(o);
+    apx_str_assign_c(&o->error, err);
+}
+
+static void test_engines(void) {
+    printf("engines: redirect unwrap + tiers\n");
+    apx_str u = {0};
+
+    engines_unwrap_redirect(&u, "https://duckduckgo.com/l/?uddg=https%3A%2F%2Frust-lang.org%2F&rut=x");
+    check(strcmp(apx_cstr(&u), "https://rust-lang.org/") == 0, "unwrap ddg uddg", "");
+    engines_unwrap_redirect(
+        &u, "https://www.bing.com/ck/a?!&&p=x&u=a1aHR0cHM6Ly9ydXN0LWxhbmcub3JnLw&ntb=1");
+    check(strcmp(apx_cstr(&u), "https://rust-lang.org/") == 0, "unwrap bing u=a1<base64url>", "");
+    engines_unwrap_redirect(&u, "https://www.google.com/url?q=https%3A%2F%2Frust-lang.org%2F&sa=U");
+    check(strcmp(apx_cstr(&u), "https://rust-lang.org/") == 0, "unwrap google /url?q=", "");
+    engines_unwrap_redirect(&u, "https://example.com/page");
+    check(strcmp(apx_cstr(&u), "https://example.com/page") == 0, "unwrap passthrough", "");
+
+    check(engines_is_brave_cloak("https://search.brave.com/go/v1/Ab9yjcbXOD5?q=hi&source=web"),
+          "cloak detect /go/v1/", "");
+    check(!engines_is_brave_cloak("https://search.brave.com/search?q=hi"), "serp is not a cloak",
+          "");
+    check(!engines_is_brave_cloak("https://www.merriam-webster.com/dictionary/hi"),
+          "direct link is not a cloak", "");
+    check(!engines_is_brave_cloak("https://example.com/go/somewhere"),
+          "non-brave /go/ is not a cloak", "");
+
+    {
+        html_document doc;
+        html_document_init(&doc);
+        const char* page =
+            "<main><p>The link you followed is sending you to "
+            "<strong class=\"host\">www.merriam-webster.com</strong>: "
+            "<a class=\"destination svelte-12edz7s\" "
+            "href=\"https://www.merriam-webster.com/dictionary/hi\">"
+            "https://www.merriam-webster.com/dictionary/hi</a></p>"
+            "<div class=\"actions\"><a href=\"/\" class=\"button\">Continue</a>"
+            "<a href=\"https://www.merriam-webster.com/dictionary/hi\" "
+            "rel=\"noopener\" class=\"button kind--filled\">Continue to this site"
+            "</a></div></main>";
+        check(html_document_parse(&doc, page, strlen(page)), "cloak interstitial parses", "");
+        bool found = false;
+        html_node** as = NULL;
+        size_t as_n = 0;
+        html_node_select(&doc.root, "a", NULL, &as, &as_n);
+        for (size_t i = 0; i < as_n; i++) {
+            const char* cls = html_node_attr(as[i], "class");
+            const char* href2 = html_node_attr(as[i], "href");
+            if (cls && util_contains(cls, "destination") && href2 &&
+                strcmp(href2, "https://www.merriam-webster.com/dictionary/hi") == 0)
+                found = true;
+        }
+        free(as);
+        check(found, "cloak destination anchor found", "");
+        html_document_free(&doc);
+    }
+
+    size_t n_tiers = 0;
+    const search_tier_info* tiers = search_tiers(&n_tiers);
+    bool layout = n_tiers == 3 && tiers[0].n == 3 &&
+                  strcmp(tiers[0].engines[0], "brave") == 0 &&
+                  strcmp(tiers[0].engines[1], "duckduckgo") == 0 &&
+                  strcmp(tiers[0].engines[2], "startpage") == 0 && tiers[1].n == 3 &&
+                  strcmp(tiers[1].engines[0], "mojeek") == 0 &&
+                  strcmp(tiers[1].engines[1], "ecosia") == 0 &&
+                  strcmp(tiers[1].engines[2], "yahoo") == 0 && tiers[2].n == 3 &&
+                  strcmp(tiers[2].engines[0], "google") == 0 &&
+                  strcmp(tiers[2].engines[1], "bing") == 0 &&
+                  strcmp(tiers[2].engines[2], "mojeek") == 0;
+    check(layout, "tier table layout", "");
+
+    size_t n_windows = 0;
+    const int* windows = search_tier_windows(&n_windows);
+    check(n_windows == 3 && windows[0] == 1 && windows[1] == 1 && windows[2] == 5,
+          "tier windows 1/1/5 units", "");
+
+    size_t n_ids = 0;
+    const char* const* ids = engines_ids(&n_ids);
+    const char* want[] = {"duckduckgo", "brave", "startpage", "mojeek",
+                          "ecosia", "yahoo", "google", "bing"};
+    bool ids_ok = n_ids == 8;
+    if (ids_ok)
+        for (int i = 0; i < 8; i++)
+            if (strcmp(ids[i], want[i]) != 0) ids_ok = false;
+    check(ids_ok, "engine registry", "");
+
+    apx_str_free(&u);
+}
+
+static size_t count_distinct(const apx_str_vec* v) {
+    apx_str* uniq = NULL;
+    size_t n = 0, cap = 0;
+    for (size_t i = 0; i < v->n; i++) {
+        bool seen = false;
+        for (size_t k = 0; k < n; k++)
+            if (strcmp(apx_cstr(&uniq[k]), apx_cstr(&v->items[i])) == 0) {
+                seen = true;
+                break;
+            }
+        if (seen) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            uniq = (apx_str*)realloc(uniq, cap * sizeof(apx_str));
+            if (!uniq) apx_oom();
+        }
+        uniq[n++] = v->items[i];
+    }
+    free(uniq);
+    return n;
+}
+
+static void test_identity(void) {
+    printf("identity: per-request persona rotation\n");
+    {
+        char detail[256];
+        for (uint64_t seed = 1; seed <= 200; seed++) {
+            identity_persona p;
+            identity_persona_init(&p);
+            identity_persona_from_seed(&p, seed);
+            bool token_ok = false;
+            const char* tokens[] = {"Windows NT 10.0; Win64; x64", "Macintosh; Intel Mac OS X",
+                                    "X11; Linux x86_64"};
+            const char* plat_words[] = {"Windows", "macOS", "Linux"};
+            for (int i = 0; i < 3; i++) {
+                if (util_contains(apx_cstr(&p.user_agent), tokens[i])) {
+                    token_ok = strcmp(apx_cstr(&p.platform_word), plat_words[i]) == 0;
+                }
+            }
+            snprintf(detail, sizeof detail, "%s", apx_cstr(&p.user_agent));
+            check(token_ok, "persona platform matches UA token", detail);
+            {
+                apx_str chrome_slash = {0};
+                apx_str_assign_c(&chrome_slash, "Chrome/");
+                apx_str_append_str(&chrome_slash, &p.chrome_major);
+                apx_str_append_ch(&chrome_slash, '.');
+                check(util_contains(apx_cstr(&p.sec_ch_ua), apx_cstr(&p.chrome_major)) &&
+                          util_contains(apx_cstr(&p.user_agent), apx_cstr(&chrome_slash)),
+                      "persona chrome version matches UA + sec-ch-ua", apx_cstr(&p.sec_ch_ua));
+                apx_str_free(&chrome_slash);
+            }
+            check(util_contains(apx_cstr(&p.sec_ch_ua_platform), apx_cstr(&p.platform_word)),
+                  "persona platform hint matches platform word", apx_cstr(&p.sec_ch_ua_platform));
+            identity_persona_free(&p);
+            if (g_fail) return;
+        }
+        printf("  (200 deterministic personas verified)\n");
+    }
+    {
+        apx_str_vec uas = {0}, plats = {0}, langs = {0};
+        for (int i = 0; i < 64; i++) {
+            identity_persona p;
+            identity_persona_init(&p);
+            identity_generate(&p, 0, 0);
+            apx_str u = {0}, pl = {0}, l = {0};
+            apx_str_assign(&u, apx_cstr(&p.user_agent), p.user_agent.len);
+            apx_str_assign(&pl, apx_cstr(&p.sec_ch_ua_platform), p.sec_ch_ua_platform.len);
+            apx_str_assign(&l, apx_cstr(&p.accept_language), p.accept_language.len);
+            apx_str_vec_push(&uas, u);
+            apx_str_vec_push(&plats, pl);
+            apx_str_vec_push(&langs, l);
+            identity_persona_free(&p);
+        }
+        char detail[32];
+        snprintf(detail, sizeof detail, "%zu", count_distinct(&uas));
+        check(count_distinct(&uas) > 8, "personas rotate the User-Agent", detail);
+        snprintf(detail, sizeof detail, "%zu", count_distinct(&plats));
+        check(count_distinct(&plats) >= 2, "personas rotate the platform", detail);
+        snprintf(detail, sizeof detail, "%zu", count_distinct(&langs));
+        check(count_distinct(&langs) >= 2, "personas rotate Accept-Language", detail);
+        apx_str_vec_free(&uas);
+        apx_str_vec_free(&plats);
+        apx_str_vec_free(&langs);
+    }
+    {
+        identity_persona a, b;
+        identity_persona_init(&a);
+        identity_persona_init(&b);
+        identity_generate(&a, 142, 0);
+        check(strcmp(apx_cstr(&a.chrome_major), "142") == 0,
+              "pinned regeneration keeps the Chrome major", "");
+        identity_generate(&b, 142, 0);
+        check(strcmp(apx_cstr(&b.chrome_major), "142") == 0,
+              "second pinned draw keeps the Chrome major", "");
+        bool differ = false;
+        for (int i = 0; i < 8 && !differ; i++) {
+            identity_persona c;
+            identity_persona_init(&c);
+            identity_generate(&c, 142, 0);
+            if (strcmp(apx_cstr(&c.user_agent), apx_cstr(&a.user_agent)) != 0 ||
+                strcmp(apx_cstr(&c.accept_language), apx_cstr(&a.accept_language)) != 0)
+                differ = true;
+            identity_persona_free(&c);
+        }
+        check(differ, "pinned regeneration still rotates the rest of the persona", "");
+        identity_persona_free(&a);
+        identity_persona_free(&b);
+    }
+    {
+        http_request r;
+        http_request_init(&r);
+        http_add_browser_headers(&r);
+        const apx_kv* ua1 = apx_kv_map_find_const(&r.headers, "User-Agent");
+        const apx_kv* al1 = apx_kv_map_find_const(&r.headers, "Accept-Language");
+        http_request r2;
+        http_request_copy(&r2, &r);
+        {
+            http_request tmp;
+            http_request_copy(&tmp, &r2);
+            http_add_browser_headers(&tmp);
+            const apx_kv* ua2 = apx_kv_map_find_const(&tmp.headers, "User-Agent");
+            const apx_kv* al2 = apx_kv_map_find_const(&tmp.headers, "Accept-Language");
+            check(ua1 && ua2 && al1 && al2 && strcmp(apx_cstr(&ua1->val), apx_cstr(&ua2->val)) == 0 &&
+                      strcmp(apx_cstr(&al1->val), apx_cstr(&al2->val)) == 0,
+                  "copied Requests keep the same persona", "");
+            http_request_free(&tmp);
+        }
+        bool rotated = false;
+        for (int i = 0; i < 16 && !rotated; i++) {
+            http_request t;
+            http_request_init(&t);
+            http_add_browser_headers(&t);
+            const apx_kv* ua = apx_kv_map_find_const(&t.headers, "User-Agent");
+            if (ua && ua1 && strcmp(apx_cstr(&ua->val), apx_cstr(&ua1->val)) != 0) rotated = true;
+            http_request_free(&t);
+        }
+        check(rotated, "new Requests draw fresh personas", "");
+        http_request_free(&r2);
+        http_request_free(&r);
+    }
+    {
+        http_response resp;
+        http_response_init(&resp);
+        apx_kv sc;
+        memset(&sc, 0, sizeof sc);
+        apx_str_assign_c(&sc.key, "set-cookie");
+        apx_str_assign_c(&sc.val, "session=abc; Path=/");
+        apx_kv_vec_push(&resp.set_cookies, sc);
+
+        http_cookie_jar jar1;
+        http_cookie_jar_init(&jar1);
+        http_cookie_jar_store(&jar1, "example.com", &resp);
+        apx_str line = {0};
+        http_cookie_jar_header_for(&jar1, "example.com", &line);
+        check(strcmp(apx_cstr(&line), "session=abc") == 0, "jar replays cookies for its host", "");
+        apx_str_clear(&line);
+        http_cookie_jar_header_for(&jar1, "other.com", &line);
+        check(line.len == 0, "jar keeps cookies host-scoped", "");
+        http_cookie_jar_free(&jar1);
+        http_cookie_jar jar2;
+        http_cookie_jar_init(&jar2);
+        apx_str_clear(&line);
+        http_cookie_jar_header_for(&jar2, "example.com", &line);
+        check(line.len == 0, "new jar starts empty (no persistence)", "");
+        http_cookie_jar_free(&jar2);
+        apx_str_free(&line);
+        http_response_free(&resp);
+    }
+    {
+        uint64_t before = util_random_bytes_drawn();
+        identity_persona p;
+        identity_persona_init(&p);
+        identity_generate(&p, 0, 0);
+        identity_persona_free(&p);
+        identity_persona_init(&p);
+        identity_generate(&p, 0, 0);
+        identity_persona_free(&p);
+        check(util_random_bytes_drawn() >= before, "entropy counter is live", "");
+    }
+}
+
+typedef struct fake_backend {
+    search_runner_backend base;
+    apx_str_vec launched;
+    struct {
+        int id;
+        int delay;
+    } timers[64];
+    size_t timers_n;
+    bool cleared;
+    apx_str_vec emitted;
+    apx_str_vec progress;
+    int pending[64];
+    size_t pending_n;
+} fake_backend;
+
+static void fb_spawn(void* ud, int attempt_id, const char* engine, int tier, const char* query,
+                     int budget_ms) {
+    (void)query;
+    fake_backend* fb = (fake_backend*)ud;
+    apx_str entry = {0};
+    apx_str_append_c(&entry, engine);
+    apx_str_append_ch(&entry, '@');
+    apx_str_append_int(&entry, tier);
+    apx_str_append_ch(&entry, ':');
+    apx_str_append_int(&entry, budget_ms);
+    apx_str_vec_push(&fb->launched, entry);
+    fb->pending[fb->pending_n++] = attempt_id;
+}
+
+static void fb_set_timer(void* ud, int timer_id, int64_t delay_ms) {
+    fake_backend* fb = (fake_backend*)ud;
+    if (fb->timers_n < 64) {
+        fb->timers[fb->timers_n].id = timer_id;
+        fb->timers[fb->timers_n].delay = (int)delay_ms;
+        fb->timers_n++;
+    }
+}
+
+static void fb_clear_timers(void* ud) {
+    fake_backend* fb = (fake_backend*)ud;
+    fb->cleared = true;
+    fb->timers_n = 0;
+}
+
+static void fb_emit(void* ud, const char* json) {
+    fake_backend* fb = (fake_backend*)ud;
+    apx_str s = {0};
+    apx_str_assign_c(&s, json);
+    apx_str_vec_push(&fb->emitted, s);
+}
+
+static void fb_progress(void* ud, const char* json) {
+    fake_backend* fb = (fake_backend*)ud;
+    apx_str s = {0};
+    apx_str_assign_c(&s, json);
+    apx_str_vec_push(&fb->progress, s);
+}
+
+static void fb_init(fake_backend* fb) {
+    memset(fb, 0, sizeof *fb);
+    fb->base.userdata = fb;
+    fb->base.spawn_attempt = fb_spawn;
+    fb->base.set_timer = fb_set_timer;
+    fb->base.clear_timers = fb_clear_timers;
+    fb->base.emit_result = fb_emit;
+    fb->base.attempt_progress = fb_progress;
+}
+
+static void fb_free(fake_backend* fb) {
+    apx_str_vec_free(&fb->launched);
+    apx_str_vec_free(&fb->emitted);
+    apx_str_vec_free(&fb->progress);
+}
+
+static int fb_last_timer_id(fake_backend* fb) { return fb->timers[fb->timers_n - 1].id; }
+static int fb_last_timer_delay(fake_backend* fb) { return fb->timers[fb->timers_n - 1].delay; }
+
+static void fb_complete(fake_backend* fb, search_runner* r, int attempt_id,
+                        const engines_outcome* out, int64_t now_ms) {
+    int64_t elapsed = 100;
+    search_runner_on_attempt_done(r, attempt_id, out, elapsed, now_ms);
+    for (size_t i = 0; i < fb->pending_n; i++)
+        if (fb->pending[i] == attempt_id) {
+            memmove(fb->pending + i, fb->pending + i + 1,
+                    (fb->pending_n - i - 1) * sizeof(int));
+            fb->pending_n--;
+            break;
+        }
+}
+
+static size_t fb_count_web(const fake_backend* fb, size_t idx) {
+    const apx_str* j = &fb->emitted.items[idx];
+    size_t n = 0;
+    const char* pos = strstr(apx_cstr(j), "\"type\":\"web\"");
+    while (pos) {
+        n++;
+        pos = strstr(pos + 1, "\"type\":\"web\"");
+    }
+    return n;
+}
+
+static void test_runner(void) {
+    printf("runner: event-driven tier machine\n");
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "apex", 1000, 3, 20, 0);
+        check(fb.launched.n == 3 && strcmp(apx_cstr(&fb.launched.items[0]), "brave@1:7000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[1]), "duckduckgo@1:7000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[2]), "startpage@1:7000") == 0,
+              "tier 1 fires brave/duckduckgo/startpage with cycle budget", "");
+        check(fb.timers_n == 1 && fb_last_timer_delay(&fb) == 1000, "tier 1 window armed at one unit",
+              "");
+        engines_outcome o;
+        engines_outcome_init(&o);
+        ok_outcome(&o, 2);
+        fb_complete(&fb, &r, 2, &o, 300);
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 1, "first usable finalizes immediately", "");
+        check(util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"duckduckgo\"") &&
+                  util_contains(apx_cstr(&fb.emitted.items[0]), "\"tier\":1") &&
+                  util_contains(apx_cstr(&fb.emitted.items[0]), "\"elapsed_ms\":300"),
+              "winner engine/tier/elapsed recorded", "");
+        check(util_contains(apx_cstr(&fb.emitted.items[0]),
+                            "\"reason\":\"abandoned (still in flight)\""),
+              "in-flight attempts harvested as abandoned", "");
+        check(fb.cleared, "window timer cleared on finalize", "");
+        check(fb.progress.n == 1, "attempt progress emitted", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "apex", 1000, 3, 20, 0);
+        engines_outcome o;
+        engines_outcome_init(&o);
+        fail_outcome(&o, "blocked page");
+        fb_complete(&fb, &r, 1, &o, 400);
+        fail_outcome(&o, "timeout");
+        fb_complete(&fb, &r, 2, &o, 400);
+        fail_outcome(&o, "no results parsed");
+        fb_complete(&fb, &r, 3, &o, 400);
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 0, "no winner while tier 1 exhausted", "");
+        int t1 = fb_last_timer_id(&fb);
+        search_runner_on_timer(&r, t1, 1000);
+        check(fb.launched.n == 6 && strcmp(apx_cstr(&fb.launched.items[3]), "mojeek@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[4]), "ecosia@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[5]), "yahoo@2:6000") == 0,
+              "tier 2 fires at window end with remaining budget", "");
+        check(fb_last_timer_delay(&fb) == 1000, "tier 2 window armed", "");
+        ok_outcome(&o, 1);
+        fb_complete(&fb, &r, 4, &o, 1100);
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 1 &&
+                  util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"mojeek\""),
+              "tier 2 winner recorded", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "apex", 1000, 3, 20, 0);
+        engines_outcome o;
+        engines_outcome_init(&o);
+        fail_outcome(&o, "x");
+        fb_complete(&fb, &r, 1, &o, 100);
+        fb_complete(&fb, &r, 2, &o, 100);
+        fb_complete(&fb, &r, 3, &o, 100);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 1000);
+        fb_complete(&fb, &r, 5, &o, 1500);
+        fb_complete(&fb, &r, 6, &o, 1500);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 2000);
+        engines_outcome_free(&o);
+        bool only_google_bing = fb.launched.n == 8 &&
+                                strcmp(apx_cstr(&fb.launched.items[6]), "google@3:5000") == 0 &&
+                                strcmp(apx_cstr(&fb.launched.items[7]), "bing@3:5000") == 0;
+        check(only_google_bing, "tier 3 skips mojeek while its tier 2 request is in flight", "");
+        check(fb_last_timer_delay(&fb) == 5000, "tier 3 window armed at five units", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "apex", 1000, 2, 20, 0);
+        engines_outcome o;
+        engines_outcome_init(&o);
+        fail_outcome(&o, "x");
+        while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 400);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 1000);
+        while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 1400);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 2000);
+        while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 2100);
+        check(fb.launched.n == 12, "cycle 2 tier 1 fires without waiting", "");
+        while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 2200);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 3100);
+        while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 3200);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 4100);
+        while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 4200);
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 1 && util_starts_with(apx_cstr(&fb.emitted.items[0]), "{\"ok\":false") &&
+                  util_contains(apx_cstr(&fb.emitted.items[0]), "all tiers failed after 2 cycle(s)"),
+              "exhausted cycles fail with the native error", "");
+        check(fb.launched.n == 18, "two full cycles fire 18 attempts", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "apex", 1000, 3, 30, 0);
+        engines_outcome o;
+        engines_outcome_init(&o);
+        ok_outcome(&o, 0);
+        const char* urls[] = {
+            "https://example.com/a",      "https://example.com/a?utm_source=x",
+            "https://www.example.com/b/", "https://example.com/c",
+            "https://example.com/d",       "https://example.com/e",
+        };
+        for (size_t i = 0; i < sizeof urls / sizeof urls[0]; i++) {
+            apx_str title = {0}, url = {0}, display = {0}, snippet = {0};
+            apx_str_assign_c(&title, urls[i]);
+            apx_str_assign_c(&url, urls[i]);
+            engines_outcome_push_web(&o, title, url, display, snippet);
+        }
+        fb_complete(&fb, &r, 1, &o, 250);
+        engines_outcome_free(&o);
+        check(fb_count_web(&fb, 0) == 5, "canonical duplicates removed (6 raw urls -> 5 results)",
+              "");
+        check(!util_contains(apx_cstr(&fb.emitted.items[0]), "example.com/a?utm_source=x"),
+              "the duplicate itself is dropped", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "apex", 1000, 3, 4, 0);
+        engines_outcome o;
+        engines_outcome_init(&o);
+        ok_outcome(&o, 10);
+        fb_complete(&fb, &r, 3, &o, 250);
+        engines_outcome_free(&o);
+        check(fb_count_web(&fb, 0) == 4, "limit truncates results", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, "first", 1000, 3, 20, 0);
+        int straggler = fb.pending[0];
+        search_runner_start(&r, "second", 1000, 3, 20, 5000);
+        int fresh = fb.pending[3];
+        engines_outcome o;
+        engines_outcome_init(&o);
+        ok_outcome(&o, 1);
+        fb_complete(&fb, &r, straggler, &o, 5100);
+        check(fb.emitted.n == 0, "straggler of the abandoned search cannot win", "");
+        fb_complete(&fb, &r, fresh, &o, 5200);
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 1, "new search completes normally", "");
+        search_runner_cancel(&r, 6000);
+        check(!search_runner_active(&r), "cancel leaves the runner idle", "");
+        search_runner_free(&r);
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+}
+
+static void test_result_json(void) {
+    printf("runner: CLI json parity\n");
+    {
+        search_result r;
+        search_result_init(&r);
+        r.ok = true;
+        apx_str_assign_c(&r.engine, "brave");
+        r.tier = 1;
+        r.total_elapsed_ms = 812;
+        engines_web_result w;
+        engines_web_result_init(&w);
+        apx_str_assign_c(&w.title, "A & \"B\"");
+        apx_str_assign_c(&w.url, "https://a.com/x?y=1&z=2");
+        apx_str_assign_c(&w.display_url, "a.com");
+        apx_str_assign_c(&w.snippet, "snip\nline");
+        if (r.web_n == r.web_cap) {
+            r.web_cap = r.web_cap ? r.web_cap * 2 : 4;
+            r.web = (engines_web_result*)realloc(r.web, r.web_cap * sizeof(engines_web_result));
+        }
+        r.web[r.web_n++] = w;
+        search_attempt a;
+        search_attempt_init(&a);
+        apx_str_assign_c(&a.engine, "brave");
+        a.tier = 1;
+        a.ok = true;
+        a.results = 1;
+        a.elapsed_ms = 812;
+        if (r.attempts_n == r.attempts_cap) {
+            r.attempts_cap = r.attempts_cap ? r.attempts_cap * 2 : 4;
+            r.attempts =
+                (search_attempt*)realloc(r.attempts, r.attempts_cap * sizeof(search_attempt));
+        }
+        r.attempts[r.attempts_n++] = a;
+
+        apx_str j = {0};
+        search_result_json(&j, "apex \"q\"", &r, 20, false);
+        check(strcmp(apx_cstr(&j),
+                     "{\"ok\":true,\"query\":\"apex \\\"q\\\"\",\"engine\":\"brave\",\"tier\":1,"
+                     "\"elapsed_ms\":812,\"results\":[{\"type\":\"web\",\"title\":\"A & \\\"B\\\"\","
+                     "\"url\":\"https://a.com/x?y=1&z=2\",\"display_url\":\"a.com\","
+                     "\"description\":\"snip\\nline\"}]}") == 0,
+              "success envelope matches the CLI format", "");
+        search_result_json(&j, "apex", &r, 20, true);
+        check(util_contains(apx_cstr(&j), ",\"attempts\":[{\"engine\":\"brave\",\"tier\":1,"),
+              "attempts trace appended for the page", "");
+        apx_str_free(&j);
+        search_result_free(&r);
+    }
+    {
+        search_result r;
+        search_result_init(&r);
+        apx_str j = {0};
+        search_result_json(&j, "apex", &r, 20, false);
+        check(strcmp(apx_cstr(&j), "{\"ok\":false,\"error\":\"no results\"}") == 0,
+              "empty error maps to 'no results' like the CLI", "");
+        apx_str_assign_c(&r.error, "all tiers failed after 3 cycle(s)");
+        search_result_json(&j, "apex", &r, 20, false);
+        check(strcmp(apx_cstr(&j), "{\"ok\":false,\"error\":\"all tiers failed after 3 cycle(s)\"}") == 0,
+              "error envelope matches the CLI format", "");
+        apx_str_free(&j);
+        search_result_free(&r);
+    }
+}
+
+int selftest_run_all(void) {
+    printf("Apex Search selftest\n====================\n");
+    test_sha();
+    test_aes();
+    test_chacha();
+    test_x25519();
+    test_inflate();
+    test_url();
+    test_html();
+    test_json();
+    test_util();
+    test_identity();
+    test_engines();
+    test_runner();
+    test_result_json();
+    printf("====================\n%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

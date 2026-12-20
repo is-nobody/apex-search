@@ -1,33 +1,32 @@
 #include "x25519.h"
 
-#include <cstring>
-
-namespace crypto {
+#include <stdbool.h>
+#include <string.h>
 
 typedef int64_t gf[16];
 
-static void gfCopy(gf o, const gf a) {
+static void gf_copy(gf o, const gf a) {
     for (int i = 0; i < 16; i++) o[i] = a[i];
 }
 
-static void gfZero(gf o) {
+static void gf_zero(gf o) {
     for (int i = 0; i < 16; i++) o[i] = 0;
 }
 
-static void gfOne(gf o) {
-    gfZero(o);
+static void gf_one(gf o) {
+    gf_zero(o);
     o[0] = 1;
 }
 
-static void gfAdd(gf o, const gf a, const gf b) {
+static void gf_add(gf o, const gf a, const gf b) {
     for (int i = 0; i < 16; i++) o[i] = a[i] + b[i];
 }
 
-static void gfSub(gf o, const gf a, const gf b) {
+static void gf_sub(gf o, const gf a, const gf b) {
     for (int i = 0; i < 16; i++) o[i] = a[i] - b[i];
 }
 
-static void gfMul(gf o, const gf a, const gf b) {
+static void gf_mul(gf o, const gf a, const gf b) {
     int64_t t[31];
     for (int i = 0; i < 31; i++) t[i] = 0;
     for (int i = 0; i < 16; i++)
@@ -50,11 +49,11 @@ static void gfMul(gf o, const gf a, const gf b) {
     }
 }
 
-static void gfSq(gf o, const gf a) {
-    gfMul(o, a, a);
+static void gf_sq(gf o, const gf a) {
+    gf_mul(o, a, a);
 }
 
-static void gfMulSmall(gf o, const gf a, int64_t small) {
+static void gf_mul_small(gf o, const gf a, int64_t small) {
     int64_t c = 0;
     for (int i = 0; i < 15; i++) {
         c += a[i] * small;
@@ -74,29 +73,35 @@ static void gfMulSmall(gf o, const gf a, int64_t small) {
             o[i] = cc & 0xffff;
             c = cc >> 16;
         }
-        if (c) { o[15] += c; }
+        if (c) {
+            o[15] += c;
+        }
     }
 }
 
-static void gfInv(gf o, const gf a) {
+static void gf_inv(gf o, const gf a) {
     gf c;
-    gfCopy(c, a);
+    gf_copy(c, a);
     for (int i = 253; i >= 0; i--) {
-        gfSq(c, c);
-        if (i != 2 && i != 4) gfMul(c, c, a);
+        gf_sq(c, c);
+        if (i != 2 && i != 4) gf_mul(c, c, a);
     }
-    gfCopy(o, c);
+    gf_copy(o, c);
 }
 
-static void gfFromBytes(gf o, const uint8_t in[32]) {
+static void gf_from_bytes(gf o, const uint8_t in[32]) {
     for (int i = 0; i < 16; i++)
         o[i] = (int64_t)in[i * 2] + ((int64_t)in[i * 2 + 1] << 8);
     o[15] &= 0x7fff;
 }
 
-static void gfPack(uint8_t out[32], const gf n) {
+static int64_t p_limb(int i) {
+    return i == 15 ? 0x7fff : (i == 0 ? 0xffed : 0xffff);
+}
+
+static void gf_pack(uint8_t out[32], const gf n) {
     gf t;
-    gfCopy(t, n);
+    gf_copy(t, n);
     for (int pass = 0; pass < 6; pass++) {
         int64_t c = 0;
         bool folded = false;
@@ -114,18 +119,27 @@ static void gfPack(uint8_t out[32], const gf n) {
         }
         if (!folded) break;
     }
-    auto pLimb = [](int i) -> int64_t { return i == 15 ? 0x7fff : (i == 0 ? 0xffed : 0xffff); };
     int64_t cmp = 0;
     for (int i = 15; i >= 0; i--) {
-        int64_t pi = pLimb(i);
-        if (t[i] > pi) { cmp = 1; break; }
-        if (t[i] < pi) { cmp = -1; break; }
+        int64_t pi = p_limb(i);
+        if (t[i] > pi) {
+            cmp = 1;
+            break;
+        }
+        if (t[i] < pi) {
+            cmp = -1;
+            break;
+        }
     }
     if (cmp >= 0) {
         int64_t borrow = 0;
         for (int i = 0; i < 16; i++) {
-            int64_t v = t[i] - pLimb(i) - borrow;
-            if (v < 0) { v += 1 << 16; borrow = 1; } else borrow = 0;
+            int64_t v = t[i] - p_limb(i) - borrow;
+            if (v < 0) {
+                v += 1 << 16;
+                borrow = 1;
+            } else
+                borrow = 0;
             t[i] = v;
         }
     }
@@ -139,13 +153,15 @@ static void cswap(int b, gf x2, gf x3, gf z2, gf z3) {
     int64_t mask = (int64_t)(0 - b);
     for (int i = 0; i < 16; i++) {
         int64_t t = mask & (x2[i] ^ x3[i]);
-        x2[i] ^= t; x3[i] ^= t;
+        x2[i] ^= t;
+        x3[i] ^= t;
         t = mask & (z2[i] ^ z3[i]);
-        z2[i] ^= t; z3[i] ^= t;
+        z2[i] ^= t;
+        z3[i] ^= t;
     }
 }
 
-void x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t u[32]) {
+void crypto_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t u[32]) {
     uint8_t k[32];
     memcpy(k, scalar, 32);
     k[0] &= 248;
@@ -153,11 +169,11 @@ void x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t u[32]) {
     k[31] |= 64;
 
     gf x1, x2, z2, x3, z3;
-    gfFromBytes(x1, u);
-    gfOne(x2);
-    gfZero(z2);
-    gfCopy(x3, x1);
-    gfOne(z3);
+    gf_from_bytes(x1, u);
+    gf_one(x2);
+    gf_zero(z2);
+    gf_copy(x3, x1);
+    gf_one(z3);
 
     int swap = 0;
     gf a, b, c, d, e, aa, bb, da, cb, t0, t1;
@@ -168,39 +184,37 @@ void x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t u[32]) {
         cswap(swap, x2, x3, z2, z3);
         swap = bit;
 
-        gfAdd(a, x2, z2);
-        gfSq(aa, a);
-        gfSub(b, x2, z2);
-        gfSq(bb, b);
-        gfSub(e, aa, bb);
-        gfAdd(c, x3, z3);
-        gfSub(d, x3, z3);
-        gfMul(da, d, a);
-        gfMul(cb, c, b);
-        gfAdd(t0, da, cb);
-        gfSq(x3, t0);
-        gfSub(t0, da, cb);
-        gfSq(t1, t0);
-        gfMul(z3, x1, t1);
-        gfMul(x2, aa, bb);
-        gfMulSmall(t1, e, 121665);
-        gfAdd(t1, aa, t1);
-        gfMul(z2, e, t1);
+        gf_add(a, x2, z2);
+        gf_sq(aa, a);
+        gf_sub(b, x2, z2);
+        gf_sq(bb, b);
+        gf_sub(e, aa, bb);
+        gf_add(c, x3, z3);
+        gf_sub(d, x3, z3);
+        gf_mul(da, d, a);
+        gf_mul(cb, c, b);
+        gf_add(t0, da, cb);
+        gf_sq(x3, t0);
+        gf_sub(t0, da, cb);
+        gf_sq(t1, t0);
+        gf_mul(z3, x1, t1);
+        gf_mul(x2, aa, bb);
+        gf_mul_small(t1, e, 121665);
+        gf_add(t1, aa, t1);
+        gf_mul(z2, e, t1);
     }
     cswap(swap, x2, x3, z2, z3);
 
     gf zi;
-    gfInv(zi, z2);
+    gf_inv(zi, z2);
     gf t;
-    gfMul(t, x2, zi);
-    gfPack(out, t);
+    gf_mul(t, x2, zi);
+    gf_pack(out, t);
 }
 
-void x25519PublicKey(uint8_t pub[32], const uint8_t priv[32]) {
+void crypto_x25519_public_key(uint8_t pub[32], const uint8_t priv[32]) {
     uint8_t base[32];
     memset(base, 0, 32);
     base[0] = 9;
-    x25519(pub, priv, base);
-}
-
+    crypto_x25519(pub, priv, base);
 }

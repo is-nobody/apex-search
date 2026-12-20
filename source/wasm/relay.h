@@ -1,12 +1,14 @@
-#pragma once
+#ifndef WASM_RELAY_H
+#define WASM_RELAY_H
 
-#include <cstdint>
-#include <string>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace wasm_relay {
+#include "../util.h"
 
-bool exchange(const std::string& scheme, const std::string& host, const std::string& port,
-              const std::string& request, std::string& rawOut, int64_t deadline,
-              std::string& err);
+bool wasm_relay_exchange(const char* scheme, const char* host, const char* port,
+                         const char* request, size_t request_len, apx_str* raw_out,
+                         int64_t deadline, apx_str* err);
 
-}
+#endif

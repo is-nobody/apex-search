@@ -1,32 +1,34 @@
-#pragma once
+#ifndef APEX_URL_H
+#define APEX_URL_H
 
-#include <optional>
-#include <string>
-#include <utility>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
 
-namespace url {
+#include "util.h"
 
-struct Parsed {
-    std::string scheme;
-    std::string host;
-    std::string port;
-    std::string path;
-    std::string query;
-    std::string fragment;
-    std::string str() const;
-};
+typedef struct url_parsed {
+    apx_str scheme;
+    apx_str host;
+    apx_str port;
+    apx_str path;
+    apx_str query;
+    apx_str fragment;
+} url_parsed;
 
-std::optional<Parsed> parse(const std::string& s);
+void url_parsed_init(url_parsed* p);
+void url_parsed_free(url_parsed* p);
+void url_parsed_str(const url_parsed* p, apx_str* out);
 
-std::string resolve(const std::string& base, const std::string& ref);
+bool url_parse(url_parsed* out, const char* s);
 
-std::vector<std::pair<std::string, std::string>> queryParams(const std::string& query);
-std::optional<std::string> getParam(const std::string& urlOrQuery, const std::string& name);
+void url_resolve(apx_str* out, const char* base, const char* ref);
 
-std::string canonicalKey(const std::string& u);
+void url_query_params(apx_kv_vec* out, const char* query);
+bool url_get_param(apx_str* out, const char* url_or_query, const char* name);
 
-std::string host(const std::string& u);
-std::string breadcrumb(const std::string& u);
+void url_canonical_key(apx_str* out, const char* u);
 
-}
+void url_host(apx_str* out, const char* u);
+void url_breadcrumb(apx_str* out, const char* u);
+
+#endif

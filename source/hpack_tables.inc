@@ -1,4 +1,4 @@
-struct HpackStaticEntry { const char* name; const char* value; };
+typedef struct HpackStaticEntry { const char* name; const char* value; } HpackStaticEntry;
 static const HpackStaticEntry kHpackStatic[61] = {
     {":authority", ""},
     {":method", "GET"},

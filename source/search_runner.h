@@ -1,81 +1,76 @@
-#pragma once
+#ifndef APEX_SEARCH_RUNNER_H
+#define APEX_SEARCH_RUNNER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "engines.h"
 #include "search.h"
+#include "util.h"
 
-#include <cstdint>
-#include <string>
-#include <vector>
+typedef struct search_runner_backend {
+    void* userdata;
+    void (*spawn_attempt)(void* ud, int attempt_id, const char* engine, int tier,
+                          const char* query, int budget_ms);
+    void (*set_timer)(void* ud, int timer_id, int64_t delay_ms);
+    void (*clear_timers)(void* ud);
+    void (*emit_result)(void* ud, const char* json);
+    void (*attempt_progress)(void* ud, const char* json);
+} search_runner_backend;
 
-namespace search_runner {
+typedef enum runner_phase {
+    RUNNER_IDLE = 0,
+    RUNNER_RUNNING,
+    RUNNER_DONE
+} runner_phase;
 
-struct Backend {
-    virtual void spawnAttempt(int attemptId, const std::string& engine, int tier,
-                              const std::string& query, int budgetMs) = 0;
-    virtual void setTimer(int timerId, int64_t delayMs) = 0;
-    virtual void clearTimers() = 0;
-    virtual void emitResult(const std::string& json) = 0;
-    virtual void attemptProgress(const std::string& json) { (void)json; }
-    virtual ~Backend() = default;
+typedef struct runner_slot {
+    int id;
+    search_attempt att;
+    engines_outcome out;
+    int64_t launched_ms;
+    uint64_t seq;
+    bool done;
+} runner_slot;
+
+struct search_runner {
+    search_runner_backend* backend;
+    runner_slot* slots;
+    size_t slots_n, slots_cap;
+    apx_str query;
+    int tier_timeout_ms;
+    int max_cycles;
+    int limit;
+    int64_t start_ms;
+    int64_t cycle_budget;
+    size_t cycle;
+    size_t tier;
+    size_t cycle_begin;
+    int64_t cycle_start;
+    int64_t window_end;
+    int timer_id;
+    int next_attempt_id;
+    uint64_t done_seq;
+    bool timer_armed;
+    runner_phase phase;
 };
 
-class Runner {
-public:
-    explicit Runner(Backend* backend) : backend_(backend) {}
+typedef struct search_runner search_runner;
 
-    void start(const std::string& query, int tierTimeoutMs, int maxCycles, int limit,
-               int64_t nowMs);
+void search_runner_init(search_runner* r, search_runner_backend* backend);
+void search_runner_free(search_runner* r);
 
-    void onAttemptDone(int attemptId, const engines::Outcome& out, int64_t elapsedMs,
-                       int64_t nowMs);
+void search_runner_start(search_runner* r, const char* query, int tier_timeout_ms, int max_cycles,
+                         int limit, int64_t now_ms);
 
-    void onTimer(int timerId, int64_t nowMs);
+void search_runner_on_attempt_done(search_runner* r, int attempt_id, const engines_outcome* out,
+                                   int64_t elapsed_ms, int64_t now_ms);
 
-    void cancel(int64_t nowMs);
+void search_runner_on_timer(search_runner* r, int timer_id, int64_t now_ms);
 
-    bool active() const { return phase_ == Phase::Running; }
+void search_runner_cancel(search_runner* r, int64_t now_ms);
 
-private:
-    struct Slot {
-        int id = 0;
-        search::Attempt att;
-        engines::Outcome out;
-        int64_t launchedMs = 0;
-        uint64_t seq = 0;
-        bool done = false;
-    };
+bool search_runner_active(const search_runner* r);
 
-    void launchTier(size_t tier, int64_t nowMs);
-    bool engineInFlight(size_t cycleBegin, const std::string& engine) const;
-    Slot* firstUsable(size_t cycleBegin);
-    bool noneInFlight(size_t cycleBegin) const;
-    Slot* findSlot(int attemptId);
-    void finalize(Slot* winner, int64_t nowMs);
-    void finalizeFailure(int64_t nowMs);
-    void harvest(search::SearchResult& res, int64_t nowMs);
-    void checkAdvance(int64_t nowMs);
-    void finish();
-
-    Backend* backend_;
-    std::vector<Slot> slots_;
-    std::string query_;
-    int tierTimeoutMs_ = 1000;
-    int maxCycles_ = 3;
-    int limit_ = 20;
-    int64_t startMs_ = 0;
-    int64_t cycleBudget_ = 0;
-    size_t cycle_ = 0;
-    size_t tier_ = 0;
-    size_t cycleBegin_ = 0;
-    int64_t cycleStart_ = 0;
-    int64_t windowEnd_ = 0;
-    int timerId_ = 0;
-    int nextAttemptId_ = 1;
-    uint64_t doneSeq_ = 0;
-    bool timerArmed_ = false;
-
-    enum class Phase { Idle, Running, Done };
-    Phase phase_ = Phase::Idle;
-};
-
-}
+#endif

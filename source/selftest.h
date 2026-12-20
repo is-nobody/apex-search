@@ -1,5 +1,6 @@
-#pragma once
+#ifndef APEX_SELFTEST_H
+#define APEX_SELFTEST_H
 
-namespace selftest {
-int runAll();
-}
+int selftest_run_all(void);
+
+#endif

@@ -1,44 +1,58 @@
-#pragma once
+#ifndef APEX_SEARCH_H
+#define APEX_SEARCH_H
 
-#include <string>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "engines.h"
+#include "util.h"
 
-namespace search {
+typedef struct search_attempt {
+    apx_str engine;
+    int tier;
+    bool ok;
+    apx_str reason;
+    apx_str engine_info;
+    size_t results;
+    int64_t elapsed_ms;
+} search_attempt;
 
-struct Attempt {
-    std::string engine;
-    int tier = 0;
-    bool ok = false;
-    std::string reason;
-    std::string engineInfo;
-    size_t results = 0;
-    int64_t elapsedMs = 0;
-};
+void search_attempt_init(search_attempt* a);
+void search_attempt_free(search_attempt* a);
+void search_attempt_copy(search_attempt* dst, const search_attempt* src);
 
-struct SearchResult {
-    bool ok = false;
-    std::string engine;
-    int tier = 0;
-    std::string error;
-    std::vector<engines::WebResult> web;
-    std::vector<Attempt> attempts;
-    int64_t totalElapsedMs = 0;
-    size_t count() const { return web.size(); }
-};
+typedef struct search_result {
+    bool ok;
+    apx_str engine;
+    int tier;
+    apx_str error;
+    engines_web_result* web;
+    size_t web_n, web_cap;
+    search_attempt* attempts;
+    size_t attempts_n, attempts_cap;
+    int64_t total_elapsed_ms;
+} search_result;
 
-extern const std::vector<std::vector<std::string>>& tiers();
+void search_result_init(search_result* r);
+void search_result_free(search_result* r);
+size_t search_result_count(const search_result* r);
 
-extern const std::vector<int>& tierWindows();
+typedef struct search_tier_info {
+    const char* const* engines;
+    size_t n;
+} search_tier_info;
 
-void dedupeWeb(std::vector<engines::WebResult>& v);
+const search_tier_info* search_tiers(size_t* n_tiers);
+const int* search_tier_windows(size_t* n);
 
-std::string resultJson(const std::string& query, const SearchResult& r, int limit,
-                       bool withAttempts = false);
+void search_dedupe_web(engines_web_result** v, size_t* n);
 
-std::string attemptJson(const Attempt& a);
+void search_result_json(apx_str* out, const char* query, const search_result* r, int limit,
+                        bool with_attempts);
 
-SearchResult run(const std::string& query, int tierTimeoutMs = 1000, int maxCycles = 3);
+void search_attempt_json(apx_str* out, const search_attempt* a);
 
-}
+void search_run(search_result* res, const char* query, int tier_timeout_ms, int max_cycles);
+
+#endif

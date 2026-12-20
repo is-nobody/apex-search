@@ -1,13 +1,19 @@
-#pragma once
+#ifndef APEX_INFLATE_H
+#define APEX_INFLATE_H
 
-#include <cstdint>
-#include <string>
+#include <stdbool.h>
+#include <stddef.h>
 
-namespace inflate {
+#include "util.h"
 
-enum class Format { Gzip, Zlib, Raw, Auto };
+typedef enum inflate_format {
+    INFLATE_GZIP,
+    INFLATE_ZLIB,
+    INFLATE_RAW,
+    INFLATE_AUTO
+} inflate_format;
 
-bool decompress(const std::string& in, std::string& out, Format format = Format::Auto,
-                size_t maxOutput = 32 * 1024 * 1024);
+bool inflate_decompress(const char* in, size_t in_len, apx_str* out, inflate_format format,
+                        size_t max_output);
 
-}
+#endif

@@ -1,28 +1,33 @@
-#pragma once
+#ifndef APEX_IDENTITY_H
+#define APEX_IDENTITY_H
 
-#include <cstdint>
-#include <string>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace identity {
+#include "util.h"
 
-struct Persona {
-    std::string userAgent;
-    std::string secChUa;
-    std::string secChUaMobile;
-    std::string secChUaPlatform;
-    std::string acceptLanguage;
-    std::string platformWord;
-    std::string chromeMajor;
-    uint64_t seed = 0;
-};
+typedef struct identity_persona {
+    apx_str user_agent;
+    apx_str sec_ch_ua;
+    apx_str sec_ch_ua_mobile;
+    apx_str sec_ch_ua_platform;
+    apx_str accept_language;
+    apx_str platform_word;
+    apx_str chrome_major;
+    uint64_t seed;
+} identity_persona;
 
-Persona generate(int chromeMajorWanted = 0, uint64_t seed = 0);
+void identity_persona_init(identity_persona* p);
+void identity_persona_free(identity_persona* p);
+void identity_persona_copy(identity_persona* dst, const identity_persona* src);
 
-extern const std::vector<int>& chromeMajors();
+void identity_generate(identity_persona* out, int chrome_major_wanted, uint64_t seed);
 
-Persona personaFromSeed(uint64_t seed);
+const int* identity_chrome_majors(size_t* n);
 
-bool enabled();
+void identity_persona_from_seed(identity_persona* out, uint64_t seed);
 
-}
+bool identity_enabled(void);
+
+#endif

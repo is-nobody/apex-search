@@ -1,71 +1,74 @@
-#pragma once
+#ifndef APEX_JSON_H
+#define APEX_JSON_H
 
-#include <map>
-#include <memory>
-#include <string>
-#include <vector>
+#include <stdbool.h>
+#include <stddef.h>
 
-namespace json {
+#include "util.h"
 
-struct Value;
-using ValuePtr = std::shared_ptr<Value>;
+typedef enum json_type {
+    JSON_NULL = 0,
+    JSON_BOOL,
+    JSON_NUMBER,
+    JSON_STRING,
+    JSON_ARRAY,
+    JSON_OBJECT
+} json_type;
 
-struct Value {
-    enum class Type { Null, Bool, Number, String, Array, Object };
-    Type type = Type::Null;
+typedef struct json_member {
+    apx_str key;
+    struct json_value* val;
+} json_member;
 
-    bool boolean = false;
-    double number = 0;
-    std::string rawNumber;
-    std::string str;
-    std::vector<ValuePtr> arr;
-    std::vector<std::pair<std::string, ValuePtr>> obj;
+typedef struct json_value {
+    json_type type;
 
-    bool isNull() const { return type == Type::Null; }
-    bool isObject() const { return type == Type::Object; }
-    bool isArray() const { return type == Type::Array; }
-    bool isString() const { return type == Type::String; }
-    bool isNumber() const { return type == Type::Number; }
-    bool isBool() const { return type == Type::Bool; }
+    bool boolean;
+    double number;
+    apx_str raw_number;
+    apx_str str;
+    struct json_value** arr;
+    size_t arr_n, arr_cap;
+    json_member* obj;
+    size_t obj_n, obj_cap;
+} json_value;
 
-    const Value* get(const std::string& key) const {
-        if (type != Type::Object) return nullptr;
-        for (const auto& kv : obj)
-            if (kv.first == key) return kv.second.get();
-        return nullptr;
-    }
-    const Value* at(size_t i) const {
-        if (type != Type::Array || i >= arr.size()) return nullptr;
-        return arr[i].get();
-    }
-    size_t size() const {
-        if (type == Type::Array) return arr.size();
-        if (type == Type::Object) return obj.size();
-        return 0;
-    }
-    std::string asString(const std::string& def = "") const {
-        return isString() ? str : def;
-    }
-    double asNumber(double def = 0) const { return isNumber() ? number : def; }
-    int asInt(int def = 0) const { return isNumber() ? (int)number : def; }
+json_value* json_parse(const char* text, size_t max_depth);
 
-    const Value* operator()(const std::string& key) const { return get(key); }
-    const Value* operator()(size_t i) const { return at(i); }
-};
+void json_value_free(json_value* v);
 
-ValuePtr parse(const std::string& text, size_t maxDepth = 64);
+const json_value* json_get(const json_value* v, const char* key);
+const json_value* json_at(const json_value* v, size_t i);
+size_t json_size(const json_value* v);
 
-std::string dump(const Value& v);
+static inline bool json_is_null(const json_value* v) { return v && v->type == JSON_NULL; }
+static inline bool json_is_object(const json_value* v) { return v && v->type == JSON_OBJECT; }
+static inline bool json_is_array(const json_value* v) { return v && v->type == JSON_ARRAY; }
+static inline bool json_is_string(const json_value* v) { return v && v->type == JSON_STRING; }
+static inline bool json_is_number(const json_value* v) { return v && v->type == JSON_NUMBER; }
+static inline bool json_is_bool(const json_value* v) { return v && v->type == JSON_BOOL; }
 
-std::string escape(const std::string& s);
-
-ValuePtr makeObject();
-ValuePtr makeArray();
-ValuePtr makeString(const std::string& s);
-ValuePtr makeNumber(double n);
-ValuePtr makeBool(bool b);
-ValuePtr makeNull();
-void addField(ValuePtr obj, const std::string& key, ValuePtr v);
-void pushItem(ValuePtr arr, ValuePtr v);
-
+static inline const char* json_as_string(const json_value* v) {
+    return (v && v->type == JSON_STRING) ? v->str.data : "";
 }
+static inline double json_as_number(const json_value* v, double def) {
+    return (v && v->type == JSON_NUMBER) ? v->number : def;
+}
+static inline int json_as_int(const json_value* v, int def) {
+    return (v && v->type == JSON_NUMBER) ? (int)v->number : def;
+}
+
+void json_dump(apx_str* out, const json_value* v);
+void json_escape(apx_str* out, const char* s);
+
+json_value* json_make_object(void);
+json_value* json_make_array(void);
+json_value* json_make_string(const char* s);
+json_value* json_make_number(double n);
+json_value* json_make_bool(bool b);
+json_value* json_make_null(void);
+
+bool json_add_field(json_value* obj, const char* key, json_value* v);
+bool json_push_item(json_value* arr, json_value* v);
+
+#endif
