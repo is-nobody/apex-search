@@ -48,30 +48,6 @@ void dedupeWeb(std::vector<engines::WebResult>& v) {
     v.swap(out);
 }
 
-void dedupeImages(std::vector<engines::ImageResult>& v) {
-    std::vector<engines::ImageResult> out;
-    std::vector<std::string> seen;
-    for (auto& r : v) {
-        std::string key = url::canonicalKey(r.imageUrl.empty() ? r.thumbUrl : r.imageUrl);
-        if (key.empty() || std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
-        seen.push_back(key);
-        out.push_back(std::move(r));
-    }
-    v.swap(out);
-}
-
-void dedupeVideos(std::vector<engines::VideoResult>& v) {
-    std::vector<engines::VideoResult> out;
-    std::vector<std::string> seen;
-    for (auto& r : v) {
-        std::string key = url::canonicalKey(r.pageUrl);
-        if (key.empty() || std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
-        seen.push_back(key);
-        out.push_back(std::move(r));
-    }
-    v.swap(out);
-}
-
 // One in-flight engine request. Only its worker thread writes to it (under
 // State::mu); once done=true the slot is immutable. Held via shared_ptr so a
 // straggler that outlives run() never touches freed memory.
@@ -92,7 +68,7 @@ struct State {
 };
 
 void launchEngine(const std::shared_ptr<State>& st, const std::string& engine, int tier,
-                  const std::string& query, engines::Section section, int budgetMs) {
+                  const std::string& query, int budgetMs) {
     auto slot = std::make_shared<Slot>();
     slot->att.engine = engine;
     slot->att.tier = tier;
@@ -104,9 +80,9 @@ void launchEngine(const std::shared_ptr<State>& st, const std::string& engine, i
     // Detached: on early return the straggler keeps running (its late answer
     // is simply never harvested) but stays safe — it only touches State/Slot
     // kept alive by shared_ptr and the thread-safe globals.
-    std::thread([st, slot, engine, tier, query, section, budgetMs] {
+    std::thread([st, slot, engine, tier, query, budgetMs] {
         int64_t t0 = util::steadyMs();
-        engines::Outcome out = engines::search(engine, section, query, budgetMs);
+        engines::Outcome out = engines::search(engine, query, budgetMs);
         std::lock_guard<std::mutex> lk(st->mu);
         slot->att.elapsedMs = util::steadyMs() - t0;
         slot->att.results = out.count();
@@ -170,8 +146,7 @@ void harvest(State& st, SearchResult& res) {
 
 }  // namespace
 
-SearchResult run(const std::string& query, engines::Section section, int tierTimeoutMs,
-                 int maxCycles) {
+SearchResult run(const std::string& query, int tierTimeoutMs, int maxCycles) {
     SearchResult res;
     int64_t start = util::steadyMs();
     const auto& table = tiers();
@@ -204,7 +179,7 @@ SearchResult run(const std::string& query, engines::Section section, int tierTim
                 if (skip) continue;  // same engine already in flight this cycle
                 int64_t left = cycleStart + cycleBudget - util::steadyMs();
                 int budget = (int)std::min<int64_t>(std::max<int64_t>(1, left), 60000);
-                launchEngine(st, engine, (int)tier + 1, query, section, budget);
+                launchEngine(st, engine, (int)tier + 1, query, budget);
             }
 
             // End of this tier's exclusive window, relative to cycle start.
@@ -238,11 +213,7 @@ SearchResult run(const std::string& query, engines::Section section, int tierTim
                 res.engine = winner->att.engine;
                 res.tier = winner->att.tier;
                 res.web = std::move(winner->out.web);
-                res.images = std::move(winner->out.images);
-                res.videos = std::move(winner->out.videos);
                 dedupeWeb(res.web);
-                dedupeImages(res.images);
-                dedupeVideos(res.videos);
                 res.totalElapsedMs = util::steadyMs() - start;
                 harvest(*st, res);
                 return res;

@@ -23,11 +23,9 @@ struct SearchResult {
     int tier = 0;
     std::string error;
     std::vector<engines::WebResult> web;
-    std::vector<engines::ImageResult> images;
-    std::vector<engines::VideoResult> videos;
     std::vector<Attempt> attempts;
     int64_t totalElapsedMs = 0;
-    size_t count() const { return web.size() + images.size() + videos.size(); }
+    size_t count() const { return web.size(); }
 };
 
 extern const std::vector<std::vector<std::string>>& tiers();
@@ -37,7 +35,6 @@ extern const std::vector<std::vector<std::string>>& tiers();
 // cycles back to tier 1.
 extern const std::vector<int>& tierWindows();
 
-SearchResult run(const std::string& query, engines::Section section,
-                 int tierTimeoutMs = 1000, int maxCycles = 3);
+SearchResult run(const std::string& query, int tierTimeoutMs = 1000, int maxCycles = 3);
 
 }

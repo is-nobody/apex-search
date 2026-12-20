@@ -74,16 +74,6 @@ button { height:30px; background:var(--accent); color:var(--accent-t);
   font:inherit; font-weight:600; cursor:pointer; }
 button:hover { background:var(--accent-h); }
 button:active { background:var(--accent-a); }
-/* tab strip == WK_TABS: #181818 strip, 2px gaps, 4px padding,
-   chips radius 6 (UI_TAB_RADIUS), UI_TABS_H=35 incl. strip padding */
-.tabs { display:flex; gap:2px; margin:16px 0 4px; padding:4px 4px 0;
-  background:var(--bar); border-radius:var(--radius) var(--radius) 0 0; }
-.tabs a { height:31px; line-height:31px; padding:0 12px; border-radius:var(--radius);
-  color:var(--fg-dim); background:var(--bg); font-size:14px; }
-.tabs a:hover { color:#cccccc; background:var(--panel-alt); }
-/* UI_C_TAB_FG_HOV / UI_C_TAB_BG_HOV */
-.tabs a.on { color:#ffffff; background:var(--panel-alt); font-weight:600; }
-/* UI_C_TAB_FG_ACT / UI_C_TAB_BG_ACT */
 .meta { color:var(--fg-dim); font-size:12px; margin:12px 2px 8px; }
 /* statusbar text: UI_C_STATUSBAR_FG at UI_FS_SMALL */
 /* results == WK_SEPARATOR rows: 1px UI_C_BORDER between items */
@@ -94,31 +84,6 @@ button:active { background:var(--accent-a); }
 .res .u { color:var(--teal); font-size:12.5px; word-break:break-all;
   margin-bottom:5px; display:block; }
 .res .d { color:var(--fg-dim); font-size:14px; line-height:21px; }
-/* image grid == WK_PANEL cards: PANEL fill, BORDER stroke, radius 6;
-   hover lifts the surface to PANEL_ALT with a BORDER_S edge */
-.igrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr));
-  gap:8px; margin-top:16px; }
-/* UI_GAP */
-.icard { background:var(--panel); border:1px solid var(--border);
-  border-radius:var(--radius); overflow:hidden; display:block;
-  transition:background .12s,border-color .12s; }
-.icard:hover { background:var(--panel-alt); border-color:var(--border-s); }
-.icard .im { height:140px; display:flex; align-items:center; justify-content:center;
-  background:var(--bg); }
-.icard img { max-width:100%; max-height:140px; display:block; }
-.icard .t { padding:8px 10px; font-size:12px; color:var(--fg-dim);
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.vcard { display:flex; gap:12px; padding:13px 2px; border-bottom:1px solid var(--border); }
-.vcard .im { position:relative; flex:0 0 200px; }
-.vcard img { width:200px; border-radius:var(--radius-sm); display:block;
-  background:var(--bg); min-height:82px; }
-/* duration chip: SEL_BG fill + ACCENT_T glyph, 3px radius like a status item */
-.vcard .dur { position:absolute; right:6px; bottom:6px; background:var(--sel);
-  color:var(--accent-t); font-size:11px; padding:2px 6px; border-radius:3px; }
-.vcard h2 { font-size:15px; font-weight:600; margin-bottom:4px; }
-.vcard h2 a:hover { color:var(--teal); text-decoration:underline; }
-.vcard .s { color:var(--fg-muted); font-size:12px; margin-bottom:6px; }
-.vcard .d { color:var(--fg-dim); font-size:13px; line-height:20px; }
 /* footer == statusbar: #181818 strip, 1px top hairline, UI_C_STATUSBAR_FG */
 .foot { margin:44px calc(var(--pad) * -1) 0; padding:8px var(--pad);
   background:var(--bar); border-top:1px solid var(--border);
@@ -144,9 +109,6 @@ html { scrollbar-width:thin; scrollbar-color:rgba(121,121,121,.4) transparent; }
   :root { --pad:14px; }
   .brand small { display:none; }
   input[type=search] { font-size:16px; }   /* stop mobile zoom-on-focus */
-  .igrid { grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); }
-  .vcard .im { flex-basis:140px; }
-  .vcard img { width:140px; }
 }
 )css";
 
@@ -178,52 +140,7 @@ std::string renderResults(const engines::WebResult& r) {
     return out;
 }
 
-std::string renderResults(const engines::ImageResult& r) {
-    std::string href = r.imageUrl.empty() ? r.pageUrl : r.imageUrl;
-    std::string out = "<a class=\"icard\" href=\"" + attrEsc(href) + "\" target=\"_blank\" rel=\"noopener\">";
-    out += "<div class=\"im\"><img src=\"" + attrEsc(r.thumbUrl) + "\" loading=\"lazy\" alt=\"\" ";
-    out += "onerror=\"this.parentNode.parentNode.style.display='none'\"></div>";
-    out += "<div class=\"t\">" + escapeForHtml(r.title.empty() ? "image" : r.title);
-    if (r.width > 0 && r.height > 0) {
-        char dim[48];
-        snprintf(dim, sizeof dim, " · %dx%d", r.width, r.height);
-        out += escapeForHtml(dim);
-    }
-    out += "</div></a>";
-    return out;
-}
-
-std::string renderResults(const engines::VideoResult& r) {
-    std::string out = "<div class=\"vcard\">";
-    out += "<a class=\"im\" href=\"" + attrEsc(r.pageUrl) + "\" target=\"_blank\" rel=\"noopener\">";
-    out += "<img src=\"" + attrEsc(r.thumbUrl) + "\" loading=\"lazy\" alt=\"\" "
-           "onerror=\"this.style.visibility='hidden'\">";
-    if (!r.duration.empty())
-        out += "<span class=\"dur\">" + escapeForHtml(r.duration) + "</span>";
-    out += "</a><div>";
-    out += "<h2><a href=\"" + attrEsc(r.pageUrl) + "\" target=\"_blank\" rel=\"noopener\">"
-           + escapeForHtml(r.title) + "</a></h2>";
-    if (!r.source.empty()) out += "<div class=\"s\">" + escapeForHtml(r.source) + "</div>";
-    if (!r.snippet.empty())
-        out += "<div class=\"d\">" + escapeForHtml(util::utf8Truncate(r.snippet, 220)) + "</div>";
-    out += "</div></div>";
-    return out;
-}
-
-namespace {
-
-std::string tabLink(const std::string& q, engines::Section want, engines::Section cur,
-                   const char* label) {
-    std::string href = "/search?q=" + util::percentEncode(q, false) +
-                       "&s=" + engines::sectionName(want);
-    bool on = (want == cur);
-    return std::string("<a href=\"") + (on ? "#" : attrEsc(href)) + "\"" +
-           (on ? " class=\"on\"" : "") + ">" + label + "</a>";
-}
-
-}
-
-std::string renderPage(const std::string& query, engines::Section section,
+std::string renderPage(const std::string& query,
                        const std::string& resultHtml) {
     std::string q = escapeForHtml(query);
     std::string page = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n";
@@ -235,15 +152,7 @@ std::string renderPage(const std::string& query, engines::Section section,
     page += "<form id=\"sf\" action=\"/search\" method=\"get\">\n";
     page += "<input type=\"search\" id=\"q\" name=\"q\" value=\"" + q +
             "\" placeholder=\"Search the web…\" autocomplete=\"off\" autofocus>\n";
-    page += std::string("<input type=\"hidden\" name=\"s\" value=\"") + engines::sectionName(section) + "\">\n";
     page += "<button type=\"submit\">Search</button>\n</form>\n";
-    if (!query.empty()) {
-        page += "<div class=\"tabs\">\n";
-        page += tabLink(query, engines::Section::Web, section, "All") + "\n";
-        page += tabLink(query, engines::Section::Images, section, "Images") + "\n";
-        page += tabLink(query, engines::Section::Videos, section, "Videos") + "\n";
-        page += "</div>\n";
-    }
     page += resultHtml;
     page += "<div class=\"foot\">apex-search · results fetched directly from public search "
             "engines through your own connection</div>\n";
@@ -285,25 +194,15 @@ bool sendResponse(net::Socket& s, int code, const std::string& contentType,
     return s.writeAll((const uint8_t*)all.data(), all.size(), 10000);
 }
 
-engines::Section sectionFromParams(const HttpReq& req) {
-    auto it = req.params.find("s");
-    if (it != req.params.end()) {
-        if (it->second == "images") return engines::Section::Images;
-        if (it->second == "videos") return engines::Section::Videos;
-    }
-    return engines::Section::Web;
-}
-
 std::string handleSearch(const HttpReq& req) {
     std::string query;
     auto it = req.params.find("q");
     if (it != req.params.end()) query = util::trim(it->second);
-    engines::Section section = sectionFromParams(req);
 
     std::string inner;
-    if (query.empty()) return renderPage("", section, "");
+    if (query.empty()) return renderPage("", "");
 
-    search::SearchResult r = search::run(query, section);
+    search::SearchResult r = search::run(query);
     if (!r.ok) {
         std::string fail = "<div class=\"fail\"><b>No results.</b> All tiers failed to "
                            "return results through your connection.</div>";
@@ -315,25 +214,17 @@ std::string handleSearch(const HttpReq& req) {
                         escapeForHtml(a.engineInfo) + "<br>";
             fail += "</div>";
         }
-        return renderPage(query, section, fail);
+        return renderPage(query, fail);
     }
 
     char meta[256];
-    snprintf(meta, sizeof meta, "%zu result%s via <b>%s</b> (tier %d) in %lld ms%s",
+    snprintf(meta, sizeof meta, "%zu result%s via <b>%s</b> (tier %d) in %lld ms",
              r.count(), r.count() == 1 ? "" : "s", r.engine.c_str(), r.tier,
-             (long long)r.totalElapsedMs, section != engines::Section::Web ? "" : "");
+             (long long)r.totalElapsedMs);
     inner += std::string("<div class=\"meta\">") + meta + "</div>\n";
 
-    if (section == engines::Section::Web) {
-        for (const auto& w : r.web) inner += renderResults(w);
-    } else if (section == engines::Section::Images) {
-        inner += "<div class=\"igrid\">\n";
-        for (const auto& i : r.images) inner += renderResults(i);
-        inner += "</div>\n";
-    } else {
-        for (const auto& v : r.videos) inner += renderResults(v);
-    }
-    return renderPage(query, section, inner);
+    for (const auto& w : r.web) inner += renderResults(w);
+    return renderPage(query, inner);
 }
 
 void handleClient(net::Socket& s) {
