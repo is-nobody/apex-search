@@ -4,7 +4,6 @@
 #include "search.h"
 #include "selftest.h"
 #include "util.h"
-#include "webui.h"
 
 #include <cstdio>
 #include <cstring>
@@ -20,7 +19,6 @@ const char* const kUsage =
     "\n"
     "Usage:\n"
     "  apex QUERY [options]              search the web\n"
-    "  apex --serve [PORT]               start the local web UI (default port 8022)\n"
     "  apex --selftest                    run known-answer tests\n"
     "\n"
     "Options:\n"
@@ -157,7 +155,7 @@ int main(int argc, char** argv) {
 
     std::string query, output = "plain", engine;
     bool verbose = false;
-    int tierTimeout = 1000, limit = 20, cycles = 3, servePort = -1;
+    int tierTimeout = 1000, limit = 20, cycles = 3;
 
     std::vector<std::string> positional;
     for (int i = 1; i < argc; i++) {
@@ -174,13 +172,6 @@ int main(int argc, char** argv) {
             return 0;
         } else if (a == "--selftest") {
             return selftest::runAll();
-        } else if (a == "--serve") {
-            servePort = 8022;
-            if (i + 1 < argc && argv[i + 1][0] != '-') servePort = atoi(next("--serve").c_str());
-            if (servePort <= 0 || servePort > 65535) {
-                fprintf(stderr, "invalid port\n");
-                return 2;
-            }
         } else if (a == "-o" || a == "--output") {
             output = next("--output");
         } else if (a == "-e" || a == "--engine") {
@@ -205,11 +196,6 @@ int main(int argc, char** argv) {
             if (!positional.empty()) positional.push_back(" ");
             positional.push_back(a);
         }
-    }
-
-    if (servePort > 0) {
-        std::string err;
-        return webui::serve((uint16_t)servePort, err);
     }
 
     std::string joined;

@@ -14,8 +14,6 @@ public:
     Socket& operator=(const Socket&) = delete;
 
     bool connect(const std::string& host, uint16_t port, int timeoutMs);
-    bool listenLocal(uint16_t port, std::string& error);
-    bool acceptClient(Socket& out, int timeoutMs);
     int readSome(uint8_t* buf, size_t cap, int timeoutMs);
     bool writeAll(const uint8_t* buf, size_t len, int timeoutMs);
     void close();

@@ -47,8 +47,6 @@ struct Document {
 
 std::string decodeEntities(const std::string& s);
 
-std::string escapeForHtml(const std::string& s);
-
 std::vector<std::string> regexLite(const std::string& text, const std::string& start, const std::string& end);
 
 }

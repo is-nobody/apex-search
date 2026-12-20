@@ -184,22 +184,6 @@ std::string decodeEntities(const std::string& s) {
     return out;
 }
 
-std::string escapeForHtml(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"': out += "&quot;"; break;
-            case '\'': out += "&#39;"; break;
-            default: out += c;
-        }
-    }
-    return out;
-}
-
 std::vector<std::string> regexLite(const std::string& text, const std::string& start, const std::string& end) {
     std::vector<std::string> out;
     size_t pos = 0;
