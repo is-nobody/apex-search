@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -143,8 +144,6 @@ static std::string resolveBraveCloak(const std::string& u) {
         if (it != cache.end()) return it->second;
     }
 
-    // Fetch outside the lock so one slow cloak lookup cannot serialize the
-    // other engine workers (they never share a Brave cloak URL anyway).
     std::string target;
     http::Response r = http::get(u, 4000);
     if (r.error.empty()) {

@@ -8,6 +8,7 @@
 #include "tls.h"
 #include "url.h"
 #include "util.h"
+#include "wasm/relay.h"
 
 #include <cstring>
 #include <mutex>
@@ -44,8 +45,6 @@ std::map<std::string, std::map<std::string, std::string>>& cookieJar() {
 }
 
 std::mutex& cookieMu() {
-    // Function-local so the mutex outlives every user (no exit-time teardown
-    // race with detached search workers still in flight).
     static std::mutex mu;
     return mu;
 }
@@ -62,6 +61,9 @@ struct Wire {
     static bool exchange(const std::string& scheme, const std::string& host,
                           const std::string& port, const std::string& request,
                           std::string& rawOut, int64_t deadline, std::string& err) {
+#ifdef __EMSCRIPTEN__
+        return wasm_relay::exchange(scheme, host, port, request, rawOut, deadline, err);
+#else
         auto opTimeout = [&]() -> int {
             if (deadline < 0) return -1;
             int64_t left = deadline - util::steadyMs();
@@ -100,6 +102,7 @@ struct Wire {
             if (rawOut.size() > 8u * 1024 * 1024) break;
         }
         return true;
+#endif
     }
 };
 
@@ -274,6 +277,7 @@ static std::string buildRequest(const std::string& method, const std::string& ta
     return request;
 }
 
+#ifndef __EMSCRIPTEN__
 static void collectHeaderList(const Request& req, const std::string& cookieLine,
                                std::vector<std::pair<std::string, std::string>>& hs) {
     for (const char* name : kHeaderOrder) {
@@ -289,6 +293,7 @@ static void collectHeaderList(const Request& req, const std::string& cookieLine,
     }
     if (!cookieLine.empty()) hs.emplace_back("Cookie", cookieLine);
 }
+#endif
 
 }
 
@@ -303,7 +308,11 @@ Response fetch(const Request& reqIn) {
     static const int64_t kUnlimitedCapMs = 30000;
     int64_t deadline = start + (req.timeoutMs < 0 ? kUnlimitedCapMs : req.timeoutMs);
     std::string prevHost;
+#ifndef __EMSCRIPTEN__
     h2::Conn h2conn;
+#else
+    req.http2 = false;
+#endif
 
     for (int hop = 0; hop <= req.maxRedirects; hop++) {
         auto parsed = url::parse(current);
@@ -331,6 +340,7 @@ Response fetch(const Request& reqIn) {
         bool have = false;
         int64_t hopStart = util::steadyMs();
         if (scheme == "https" && req.http2) {
+#ifndef __EMSCRIPTEN__
             std::vector<std::pair<std::string, std::string>> hs;
             std::string cookieLine = mergedCookieHeader(
                 req, req.useCookies ? cookieHeader(parsed->host) : "");
@@ -346,6 +356,7 @@ Response fetch(const Request& reqIn) {
                             resp.error.c_str());
                 resp = Response();
             }
+#endif
         }
 
         if (!have) {

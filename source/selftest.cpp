@@ -2,6 +2,7 @@
 
 #include "engines.h"
 #include "search.h"
+#include "search_runner.h"
 
 #include "crypto.h"
 #include "x25519.h"
@@ -300,6 +301,253 @@ static void testEngines() {
     check(ids, "engine registry");
 }
 
+struct FakeBackend final : public search_runner::Backend {
+    std::vector<std::string> launched;
+    std::vector<std::pair<int, int>> timers;
+    bool cleared = false;
+    std::vector<std::string> emitted;
+    std::vector<std::string> progress;
+    std::vector<int> pending;
+
+    void spawnAttempt(int attemptId, const std::string& engine, int tier,
+                      const std::string& query, int budgetMs) override {
+        (void)query;
+        launched.push_back(engine + "@" + std::to_string(tier) + ":" +
+                           std::to_string(budgetMs));
+        pending.push_back(attemptId);
+    }
+    void setTimer(int timerId, int64_t delayMs) override {
+        timers.emplace_back(timerId, (int)delayMs);
+    }
+    void clearTimers() override {
+        cleared = true;
+        timers.clear();
+    }
+    void emitResult(const std::string& json) override { emitted.push_back(json); }
+    void attemptProgress(const std::string& json) override { progress.push_back(json); }
+
+    int lastTimerId() const { return timers.back().first; }
+    int lastTimerDelay() const { return timers.back().second; }
+
+    void complete(search_runner::Runner& r, int attemptId, const engines::Outcome& out,
+                  int64_t nowMs) {
+        int64_t elapsed = 100;
+        r.onAttemptDone(attemptId, out, elapsed, nowMs);
+        for (size_t i = 0; i < pending.size(); i++)
+            if (pending[i] == attemptId) {
+                pending.erase(pending.begin() + (long)i);
+                break;
+            }
+    }
+};
+
+static engines::Outcome okOutcome(int n) {
+    engines::Outcome o;
+    o.ok = true;
+    for (int i = 0; i < n; i++) {
+        engines::WebResult w;
+        w.title = "Result " + std::to_string(i);
+        w.url = "https://example.com/p" + std::to_string(i);
+        w.displayUrl = "example.com";
+        w.snippet = "snippet " + std::to_string(i);
+        o.web.push_back(w);
+    }
+    return o;
+}
+
+static engines::Outcome failOutcome(const char* err) {
+    engines::Outcome o;
+    o.error = err;
+    return o;
+}
+
+static void testRunner() {
+    printf("runner: event-driven tier machine\n");
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("apex", 1000, 3, 20, 0);
+        check(fb.launched.size() == 3 && fb.launched[0] == "brave@1:7000" &&
+                  fb.launched[1] == "duckduckgo@1:7000" && fb.launched[2] == "startpage@1:7000",
+              "tier 1 fires brave/duckduckgo/startpage with cycle budget");
+        check(fb.timers.size() == 1 && fb.lastTimerDelay() == 1000,
+              "tier 1 window armed at one unit");
+        fb.complete(r, 2, okOutcome(2), 300);
+        check(fb.emitted.size() == 1, "first usable finalizes immediately");
+        check(fb.emitted[0].find("\"engine\":\"duckduckgo\"") != std::string::npos &&
+                  fb.emitted[0].find("\"tier\":1") != std::string::npos &&
+                  fb.emitted[0].find("\"elapsed_ms\":300") != std::string::npos,
+              "winner engine/tier/elapsed recorded");
+        check(fb.emitted[0].find("\"reason\":\"abandoned (still in flight)\"") !=
+                  std::string::npos,
+              "in-flight attempts harvested as abandoned");
+        check(fb.cleared, "window timer cleared on finalize");
+        check(fb.progress.size() == 1, "attempt progress emitted");
+    }
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("apex", 1000, 3, 20, 0);
+        fb.complete(r, 1, failOutcome("blocked page"), 400);
+        fb.complete(r, 2, failOutcome("timeout"), 400);
+        fb.complete(r, 3, failOutcome("no results parsed"), 400);
+        check(fb.emitted.empty(), "no winner while tier 1 exhausted");
+        int t1 = fb.lastTimerId();
+        r.onTimer(t1, 1000);
+        check(fb.launched.size() == 6 && fb.launched[3] == "mojeek@2:6000" &&
+                  fb.launched[4] == "ecosia@2:6000" && fb.launched[5] == "yahoo@2:6000",
+              "tier 2 fires at window end with remaining budget");
+        check(fb.lastTimerDelay() == 1000, "tier 2 window armed");
+        fb.complete(r, 4, okOutcome(1), 1100);
+        check(fb.emitted.size() == 1 &&
+                  fb.emitted[0].find("\"engine\":\"mojeek\"") != std::string::npos,
+              "tier 2 winner recorded");
+    }
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("apex", 1000, 3, 20, 0);
+        fb.complete(r, 1, failOutcome("x"), 100);
+        fb.complete(r, 2, failOutcome("x"), 100);
+        fb.complete(r, 3, failOutcome("x"), 100);
+        r.onTimer(fb.lastTimerId(), 1000);
+        fb.complete(r, 5, failOutcome("x"), 1500);
+        fb.complete(r, 6, failOutcome("x"), 1500);
+        r.onTimer(fb.lastTimerId(), 2000);
+        bool onlyGoogleBing = fb.launched.size() == 8 &&
+                              fb.launched[6] == "google@3:5000" &&
+                              fb.launched[7] == "bing@3:5000";
+        check(onlyGoogleBing, "tier 3 skips mojeek while its tier 2 request is in flight");
+        check(fb.lastTimerDelay() == 5000, "tier 3 window armed at five units");
+    }
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("apex", 1000, 2, 20, 0);
+        auto failCycleTier = [&](int64_t now) {
+            while (fb.pending.size()) fb.complete(r, fb.pending.front(), failOutcome("x"), now);
+        };
+        failCycleTier(400);
+        r.onTimer(fb.lastTimerId(), 1000);
+        failCycleTier(1400);
+        r.onTimer(fb.lastTimerId(), 2000);
+        failCycleTier(2100);
+        check(fb.launched.size() == 12, "cycle 2 tier 1 fires without waiting");
+        failCycleTier(2200);
+        r.onTimer(fb.lastTimerId(), 3100);
+        failCycleTier(3200);
+        r.onTimer(fb.lastTimerId(), 4100);
+        failCycleTier(4200);
+        check(fb.emitted.size() == 1 && fb.emitted[0].find("{\"ok\":false") == 0 &&
+                  fb.emitted[0].find("all tiers failed after 2 cycle(s)") != std::string::npos,
+              "exhausted cycles fail with the native error");
+        check(fb.launched.size() == 18, "two full cycles fire 18 attempts");
+    }
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("apex", 1000, 3, 30, 0);
+        engines::Outcome o = okOutcome(0);
+        const char* urls[] = {
+            "https://example.com/a",      "https://example.com/a?utm_source=x",
+            "https://www.example.com/b/",  "https://example.com/c",
+            "https://example.com/d",       "https://example.com/e",
+        };
+        for (const char* u : urls) {
+            engines::WebResult w;
+            w.title = u;
+            w.url = u;
+            o.web.push_back(w);
+        }
+        fb.complete(r, 1, o, 250);
+        const std::string& j = fb.emitted[0];
+        int kept = 0;
+        for (size_t pos = j.find("\"type\":\"web\""); pos != std::string::npos;
+             pos = j.find("\"type\":\"web\"", pos + 1))
+            kept++;
+        check(kept == 5, "canonical duplicates removed (6 raw urls -> 5 results)");
+        check(j.find("example.com/a?utm_source=x") == std::string::npos,
+              "the duplicate itself is dropped");
+    }
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("apex", 1000, 3, 4, 0);
+        fb.complete(r, 3, okOutcome(10), 250);
+        const std::string& j = fb.emitted[0];
+        int n = 0;
+        for (size_t pos = j.find("\"type\":\"web\""); pos != std::string::npos;
+             pos = j.find("\"type\":\"web\"", pos + 1))
+            n++;
+        check(n == 4, "limit truncates results");
+    }
+
+    {
+        FakeBackend fb;
+        search_runner::Runner r(&fb);
+        r.start("first", 1000, 3, 20, 0);
+        int straggler = fb.pending[0];
+        r.start("second", 1000, 3, 20, 5000);
+        int fresh = fb.pending[3];
+        fb.complete(r, straggler, okOutcome(1), 5100);
+        check(fb.emitted.empty(), "straggler of the abandoned search cannot win");
+        fb.complete(r, fresh, okOutcome(1), 5200);
+        check(fb.emitted.size() == 1, "new search completes normally");
+        r.cancel(6000);
+        check(!r.active(), "cancel leaves the runner idle");
+    }
+}
+
+static void testResultJson() {
+    printf("runner: CLI json parity\n");
+    {
+        search::SearchResult r;
+        r.ok = true;
+        r.engine = "brave";
+        r.tier = 1;
+        r.totalElapsedMs = 812;
+        engines::WebResult w;
+        w.title = "A & \"B\"";
+        w.url = "https://a.com/x?y=1&z=2";
+        w.displayUrl = "a.com";
+        w.snippet = "snip\nline";
+        r.web.push_back(w);
+        search::Attempt a;
+        a.engine = "brave";
+        a.tier = 1;
+        a.ok = true;
+        a.results = 1;
+        a.elapsedMs = 812;
+        r.attempts.push_back(a);
+        check(search::resultJson("apex \"q\"", r, 20) ==
+                  "{\"ok\":true,\"query\":\"apex \\\"q\\\"\",\"engine\":\"brave\",\"tier\":1,"
+                  "\"elapsed_ms\":812,\"results\":[{\"type\":\"web\",\"title\":\"A & \\\"B\\\"\","
+                  "\"url\":\"https://a.com/x?y=1&z=2\",\"display_url\":\"a.com\","
+                  "\"description\":\"snip\\nline\"}]}",
+              "success envelope matches the CLI format");
+        std::string withAttempts = search::resultJson("apex", r, 20, true);
+        check(withAttempts.find(",\"attempts\":[{\"engine\":\"brave\",\"tier\":1,") !=
+                  std::string::npos,
+              "attempts trace appended for the page");
+    }
+    {
+        search::SearchResult r;
+        r.error = "";
+        check(search::resultJson("apex", r, 20) == "{\"ok\":false,\"error\":\"no results\"}",
+              "empty error maps to 'no results' like the CLI");
+        r.error = "all tiers failed after 3 cycle(s)";
+        check(search::resultJson("apex", r, 20) ==
+                  "{\"ok\":false,\"error\":\"all tiers failed after 3 cycle(s)\"}",
+              "error envelope matches the CLI format");
+    }
+}
+
 int runAll() {
     printf("Apex Search selftest\n====================\n");
     testSha();
@@ -312,6 +560,8 @@ int runAll() {
     testJson();
     testUtil();
     testEngines();
+    testRunner();
+    testResultJson();
     printf("====================\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

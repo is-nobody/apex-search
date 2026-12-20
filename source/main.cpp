@@ -6,6 +6,7 @@
 #include "util.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -76,8 +77,7 @@ int cmdSearch(const std::string& query, const std::string& engineFilter,
 
     if (!r.ok) {
         if (jsonOut) {
-            printf("{\"ok\":false,\"error\":\"%s\"}\n",
-                   json::escape(r.error.empty() ? "no results" : r.error).c_str());
+            printf("%s\n", search::resultJson(query, r, limit).c_str());
         } else {
             fprintf(stderr, "apex: %s\n", r.error.empty() ? "no results" : r.error.c_str());
             if (verbose)
@@ -90,21 +90,7 @@ int cmdSearch(const std::string& query, const std::string& engineFilter,
     }
 
     if (jsonOut) {
-        std::string out = "{\"ok\":true,\"query\":\"" + json::escape(query) +
-                          "\",\"engine\":\"" + r.engine + "\",\"tier\":" + std::to_string(r.tier) +
-                          ",\"elapsed_ms\":" + std::to_string(r.totalElapsedMs) + ",\"results\":[";
-        bool first = true;
-        int n = 0;
-        for (const auto& w : r.web) {
-            if (n++ >= limit) break;
-            if (!first) out += ",";
-            first = false;
-            out += "{\"type\":\"web\",\"title\":\"" + json::escape(w.title) + "\",\"url\":\"" +
-                   json::escape(w.url) + "\",\"display_url\":\"" + json::escape(w.displayUrl) +
-                   "\",\"description\":\"" + json::escape(w.snippet) + "\"}";
-        }
-        out += "]}";
-        printf("%s\n", out.c_str());
+        printf("%s\n", search::resultJson(query, r, limit).c_str());
         if (verbose) {
             for (const auto& a : r.attempts)
                 fprintf(stderr, "  [%s t%d] %-12s %-28s %s\n", a.ok ? "+" : "-", a.tier,
