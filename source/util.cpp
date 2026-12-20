@@ -1,6 +1,7 @@
 #include "util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -238,9 +239,42 @@ std::string msHuman(int64_t ms) {
     return buf;
 }
 
+#ifdef __EMSCRIPTEN__
+extern "C" char* (*apex_random_hex_hook)(void);
+static char* apex_random_hex_js(void) { return apex_random_hex_hook ? apex_random_hex_hook() : nullptr; }
+#endif
+
+namespace {
+std::atomic<uint64_t> g_drawn{0};
+
+inline uint64_t splitmix(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+}
+
 void randomBytes(void* out, size_t n) {
     unsigned char* p = (unsigned char*)out;
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+    size_t done = 0;
+    while (done < n) {
+        char* hexPtr = apex_random_hex_js();
+        if (!hexPtr) break;
+        std::string hex(hexPtr);
+        free(hexPtr);
+        for (size_t i = 0; i + 1 < hex.size() && done < n; i += 2, done++)
+            p[done] = (unsigned char)strtoul(hex.substr(i, 2).c_str(), nullptr, 16);
+    }
+    if (done == n) {
+        g_drawn += n;
+        return;
+    }
+    static std::atomic<uint64_t> ctr{0};
+    uint64_t v = ctr.fetch_add(1) + (uint64_t)(uintptr_t)&ctr;
+    for (size_t i = 0; i < n; i++) p[i] = (unsigned char)(splitmix(v + i * 131) >> 40);
+#elif defined(_WIN32)
     typedef LONG (WINAPI *PFN_BCryptGenRandom)(HANDLE, PUCHAR, ULONG, ULONG);
     static PFN_BCryptGenRandom fn = nullptr;
     static bool tried = false;
@@ -251,6 +285,7 @@ void randomBytes(void* out, size_t n) {
     }
     if (fn) {
         fn(nullptr, (PUCHAR)p, (ULONG)n, 0x00000002 );
+        g_drawn += n;
         return;
     }
     for (size_t i = 0; i < n; i++) p[i] = (unsigned char)(rand() ^ (i * 131));
@@ -264,10 +299,23 @@ void randomBytes(void* out, size_t n) {
             if (r <= 0) break;
             got += (size_t)r;
         }
-        if (got == n) return;
+        if (got == n) {
+            g_drawn += n;
+            return;
+        }
     }
     for (size_t i = 0; i < n; i++) p[i] = (unsigned char)(rand() ^ (i * 131));
 #endif
+}
+
+uint64_t randomSeed() {
+    uint64_t v = 0;
+    randomBytes(&v, sizeof v);
+    return v;
+}
+
+uint64_t randomBytesDrawn() {
+    return g_drawn.load();
 }
 
 std::string randomHex(size_t nbytes) {

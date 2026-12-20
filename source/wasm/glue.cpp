@@ -19,6 +19,28 @@ EM_JS_DEPS(apexw, "$UTF8ToString,$stringToNewUTF8");
 
 namespace {
 
+EM_JS(char*, apexw_random_hex_impl, (void), {
+    var hex = '';
+    try {
+        var bytes = new Uint8Array(16);
+        (self.crypto || (typeof crypto !== 'undefined' ? crypto : null))
+            .getRandomValues(bytes);
+        for (var i = 0; i < 16; i++) {
+            var h = bytes[i].toString(16);
+            hex += h.length < 2 ? '0' + h : h;
+        }
+        return stringToNewUTF8(hex);
+    } catch (e) {
+        return 0;
+    }
+});
+
+static char* apex_random_hex(void) { return apexw_random_hex_impl(); }
+
+}
+
+extern "C" char* (*apex_random_hex_hook)(void) = apex_random_hex;
+
 EM_JS(void, apexw_spawn_attempt_js, (int id, const char* engine, int tier,
                                     const char* query, int budgetMs), {
     var hooks = Module['apexSearchHooks'] || {};
@@ -58,6 +80,8 @@ EM_JS(char*, apexw_relay_http_js, (const char* reqJson), {
     var resp = hooks.onRelayHttp(UTF8ToString(reqJson));
     return stringToNewUTF8(typeof resp === 'string' ? resp : JSON.stringify(resp));
 });
+
+namespace {
 
 class HostBackend final : public search_runner::Backend {
 public:

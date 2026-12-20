@@ -20,16 +20,17 @@ const char* const kUserAgent =
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 
 void addBrowserHeaders(Request& r) {
-    if (!r.headers.count("User-Agent")) r.headers["User-Agent"] = kUserAgent;
+    if (!r.persona) r.persona = std::make_shared<identity::Persona>(identity::generate());
+    const identity::Persona& p = *r.persona;
+    if (!r.headers.count("User-Agent")) r.headers["User-Agent"] = p.userAgent;
     if (!r.headers.count("Accept"))
         r.headers["Accept"] =
             "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
-    if (!r.headers.count("Accept-Language")) r.headers["Accept-Language"] = "en-US,en;q=0.9";
+    if (!r.headers.count("Accept-Language")) r.headers["Accept-Language"] = p.acceptLanguage;
     if (!r.headers.count("Accept-Encoding")) r.headers["Accept-Encoding"] = "gzip, deflate";
-    if (!r.headers.count("sec-ch-ua"))
-        r.headers["sec-ch-ua"] = "\"Chromium\";v=\"143\", \"Not:A-Brand\";v=\"24\", \"Google Chrome\";v=\"143\"";
-    if (!r.headers.count("sec-ch-ua-mobile")) r.headers["sec-ch-ua-mobile"] = "?0";
-    if (!r.headers.count("sec-ch-ua-platform")) r.headers["sec-ch-ua-platform"] = "\"Windows\"";
+    if (!r.headers.count("sec-ch-ua")) r.headers["sec-ch-ua"] = p.secChUa;
+    if (!r.headers.count("sec-ch-ua-mobile")) r.headers["sec-ch-ua-mobile"] = p.secChUaMobile;
+    if (!r.headers.count("sec-ch-ua-platform")) r.headers["sec-ch-ua-platform"] = p.secChUaPlatform;
     if (!r.headers.count("Upgrade-Insecure-Requests")) r.headers["Upgrade-Insecure-Requests"] = "1";
     if (!r.headers.count("Sec-Fetch-Dest")) r.headers["Sec-Fetch-Dest"] = "document";
     if (!r.headers.count("Sec-Fetch-Mode")) r.headers["Sec-Fetch-Mode"] = "navigate";
@@ -37,17 +38,32 @@ void addBrowserHeaders(Request& r) {
     if (!r.headers.count("Sec-Fetch-User")) r.headers["Sec-Fetch-User"] = "?1";
 }
 
+void CookieJar::store(const std::string& host, const Response& resp) {
+    for (const auto& sc : resp.setCookies) {
+        std::string pair = sc.second;
+        size_t semi = pair.find(';');
+        std::string kv = semi == std::string::npos ? pair : pair.substr(0, semi);
+        size_t eq = kv.find('=');
+        if (eq == std::string::npos) continue;
+        std::string name = util::trim(kv.substr(0, eq));
+        std::string value = util::trim(kv.substr(eq + 1));
+        if (name.empty()) continue;
+        jar_[host][name] = value;
+    }
+}
+
+std::string CookieJar::headerFor(const std::string& host) const {
+    auto it = jar_.find(host);
+    if (it == jar_.end() || it->second.empty()) return "";
+    std::string out;
+    for (const auto& kv : it->second) {
+        if (!out.empty()) out += "; ";
+        out += kv.first + "=" + kv.second;
+    }
+    return out;
+}
+
 namespace {
-
-std::map<std::string, std::map<std::string, std::string>>& cookieJar() {
-    static std::map<std::string, std::map<std::string, std::string>> jar;
-    return jar;
-}
-
-std::mutex& cookieMu() {
-    static std::mutex mu;
-    return mu;
-}
 
 std::string headerValue(const std::map<std::string, std::string>& headers,
                         const std::string& lcName) {
@@ -144,33 +160,6 @@ bool parseResponseHead(const std::string& raw, size_t& headEnd, Response& resp) 
         resp.headers[name] = value;
     }
     return true;
-}
-
-void storeCookies(const std::string& host, const Response& resp) {
-    for (const auto& sc : resp.setCookies) {
-        std::string pair = sc.second;
-        size_t semi = pair.find(';');
-        std::string kv = semi == std::string::npos ? pair : pair.substr(0, semi);
-        size_t eq = kv.find('=');
-        if (eq == std::string::npos) continue;
-        std::string name = util::trim(kv.substr(0, eq));
-        std::string value = util::trim(kv.substr(eq + 1));
-        if (name.empty()) continue;
-        std::lock_guard<std::mutex> lk(cookieMu());
-        cookieJar()[host][name] = value;
-    }
-}
-
-std::string cookieHeader(const std::string& host) {
-    std::lock_guard<std::mutex> lk(cookieMu());
-    auto it = cookieJar().find(host);
-    if (it == cookieJar().end() || it->second.empty()) return "";
-    std::string out;
-    for (const auto& kv : it->second) {
-        if (!out.empty()) out += "; ";
-        out += kv.first + "=" + kv.second;
-    }
-    return out;
 }
 
 void dechunk(std::string& body) {
@@ -308,10 +297,10 @@ Response fetch(const Request& reqIn) {
     static const int64_t kUnlimitedCapMs = 30000;
     int64_t deadline = start + (req.timeoutMs < 0 ? kUnlimitedCapMs : req.timeoutMs);
     std::string prevHost;
+    CookieJar jar;
+    req.http2 = false;
 #ifndef __EMSCRIPTEN__
     h2::Conn h2conn;
-#else
-    req.http2 = false;
 #endif
 
     for (int hop = 0; hop <= req.maxRedirects; hop++) {
@@ -343,7 +332,7 @@ Response fetch(const Request& reqIn) {
 #ifndef __EMSCRIPTEN__
             std::vector<std::pair<std::string, std::string>> hs;
             std::string cookieLine = mergedCookieHeader(
-                req, req.useCookies ? cookieHeader(parsed->host) : "");
+                req, req.useCookies ? jar.headerFor(parsed->host) : "");
             collectHeaderList(req, cookieLine, hs);
             if (h2::exchange(h2conn, parsed->host, (uint16_t)atoi(port.c_str()), "https", method,
                             target, hs, req.body, deadline, resp)) {
@@ -361,7 +350,7 @@ Response fetch(const Request& reqIn) {
 
         if (!have) {
             std::string cookieLine = mergedCookieHeader(
-                req, req.useCookies ? cookieHeader(parsed->host) : "");
+                req, req.useCookies ? jar.headerFor(parsed->host) : "");
             std::string request = buildRequest(
                 method, target,
                 parsed->host + (parsed->port.empty() ? "" : ":" + parsed->port), req,
@@ -387,7 +376,7 @@ Response fetch(const Request& reqIn) {
         }
         resp.finalUrl = current;
         resp.elapsedMs = util::steadyMs() - hopStart;
-        if (req.useCookies) storeCookies(parsed->host, resp);
+        if (req.useCookies) jar.store(parsed->host, resp);
 
         if (shouldRedirect(resp.status)) {
             std::string loc = headerValue(resp.headers, "location");

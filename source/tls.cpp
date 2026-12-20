@@ -15,11 +15,25 @@ struct Buf {
     std::vector<uint8_t> b;
     void u8(uint8_t v) { b.push_back(v); }
     void u16(uint16_t v) { b.push_back(v >> 8); b.push_back(v & 0xff); }
-    void u24(uint32_t v) { b.push_back((v >> 16) & 0xff); b.push_back((v >> 8) & 0xff); b.push_back(v & 0xff); }
+    void u24(uint32_t v) { b.push_back((v >> 16) & 0xff); b.push_back((v >> 8) & 0xff); b.push_back((v & 0xff)); }
     void bytes(const void* p, size_t n) { const uint8_t* q = (const uint8_t*)p; b.insert(b.end(), q, q + n); }
     void vec8(const void* p, size_t n) { u8((uint8_t)n); bytes(p, n); }
     void vec16(const void* p, size_t n) { u16((uint16_t)n); bytes(p, n); }
 };
+
+namespace {
+
+uint16_t greaseValue() {
+    static const uint16_t kGrease[] = {
+        0x0a0a, 0x1a1a, 0x2a2a, 0x3a3a, 0x4a4a, 0x5a5a, 0x6a6a, 0x7a7a,
+        0x8a8a, 0x9a9a, 0xaaaa, 0xbaba, 0xcaca, 0xdada, 0xeaea, 0xfafa,
+    };
+    uint8_t idx = 0;
+    util::randomBytes(&idx, 1);
+    return kGrease[idx & 0xf];
+}
+
+}
 
 struct Reader {
     const uint8_t* p;
@@ -410,13 +424,14 @@ struct Client::Impl {
         sessionIdLen = 32;
         util::randomBytes(sessionId, 32);
         body.vec8(sessionId, 32);
-        uint16_t suites[] = {0x0a0a, 0x1301, 0x1303, 0xc02f, 0xc02b, 0xcca8, 0xcca9};
+        const uint16_t grease = greaseValue();
+        uint16_t suites[] = {grease, 0x1301, 0x1303, 0xc02f, 0xc02b, 0xcca8, 0xcca9};
         body.u16(sizeof suites / 2 * 2);
         for (uint16_t s : suites) body.u16(s);
         body.u8(1); body.u8(0);
 
         Buf ext;
-        ext.u16(0x0a0a); ext.u16(0);
+        ext.u16(grease); ext.u16(0);
         {
             Buf list;
             Buf entry;
@@ -431,7 +446,7 @@ struct Client::Impl {
         }
         ext.u16(23); ext.u16(0);
         ext.u16(0xff01); ext.u16(1); ext.u8(0);
-        ext.u16(10); ext.u16(6); ext.u16(4); ext.u16(0x0a0a); ext.u16(0x001d);
+        ext.u16(10); ext.u16(6); ext.u16(4); ext.u16(grease); ext.u16(0x001d);
         ext.u16(11); ext.u16(2); ext.u8(1); ext.u8(0);
         ext.u16(35); ext.u16(0);
         ext.u16(22); ext.u16(0);
@@ -444,13 +459,13 @@ struct Client::Impl {
             ext.u16((uint16_t)a.b.size());
             ext.bytes(a.b.data(), a.b.size());
         }
-        ext.u16(43); ext.u16(7); ext.u8(6); ext.u16(0x0a0a); ext.u16(0x0304); ext.u16(0x0303);
+        ext.u16(43); ext.u16(7); ext.u8(6); ext.u16(grease); ext.u16(0x0304); ext.u16(0x0303);
         ext.u16(29); ext.u16(2); ext.u8(1); ext.u8(1);
         {
             util::randomBytes(privKey, 32);
             crypto::x25519PublicKey(pubKey, privKey);
             Buf share;
-            share.u16(0x0a0a);
+            share.u16(grease);
             share.u16(1);
             share.u8(0x42);
             share.u16(0x001d);

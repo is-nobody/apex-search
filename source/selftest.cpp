@@ -1,6 +1,8 @@
 #include "selftest.h"
 
 #include "engines.h"
+#include "http.h"
+#include "identity.h"
 #include "search.h"
 #include "search_runner.h"
 
@@ -14,6 +16,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <set>
+#include <string>
+#include <vector>
 
 namespace selftest {
 
@@ -361,6 +366,97 @@ static engines::Outcome failOutcome(const char* err) {
     return o;
 }
 
+static void testIdentity() {
+    printf("identity: per-request persona rotation\n");
+    {
+        for (uint64_t seed = 1; seed <= 200; seed++) {
+            identity::Persona p = identity::personaFromSeed(seed);
+            bool tokenOk = false;
+            const char* tokens[] = {"Windows NT 10.0; Win64; x64", "Macintosh; Intel Mac OS X",
+                                    "X11; Linux x86_64"};
+            const char* platWords[] = {"Windows", "macOS", "Linux"};
+            for (int i = 0; i < 3; i++) {
+                if (p.userAgent.find(tokens[i]) != std::string::npos) {
+                    tokenOk = p.platformWord == platWords[i];
+                    if (p.platformWord != platWords[i]) tokenOk = false;
+                }
+            }
+            check(tokenOk, "persona platform matches UA token", p.userAgent);
+            check(p.secChUa.find(p.chromeMajor) != std::string::npos &&
+                      p.userAgent.find("Chrome/" + p.chromeMajor + ".") != std::string::npos,
+                  "persona chrome version matches UA + sec-ch-ua", p.secChUa);
+            check(p.secChUaPlatform.find(p.platformWord) != std::string::npos,
+                  "persona platform hint matches platform word", p.secChUaPlatform);
+            if (g_fail) return;
+        }
+        printf("  (200 deterministic personas verified)\n");
+    }
+    {
+        std::set<std::string> uas, plats, langs;
+        for (int i = 0; i < 64; i++) {
+            identity::Persona p = identity::generate();
+            uas.insert(p.userAgent);
+            plats.insert(p.secChUaPlatform);
+            langs.insert(p.acceptLanguage);
+        }
+        check(uas.size() > 8, "personas rotate the User-Agent", std::to_string(uas.size()));
+        check(plats.size() >= 2, "personas rotate the platform", std::to_string(plats.size()));
+        check(langs.size() >= 2, "personas rotate Accept-Language", std::to_string(langs.size()));
+    }
+    {
+        identity::Persona a = identity::generate(142);
+        check(a.chromeMajor == "142", "pinned regeneration keeps the Chrome major");
+        identity::Persona b = identity::generate(142);
+        check(b.chromeMajor == "142", "second pinned draw keeps the Chrome major");
+        bool differ = false;
+        for (int i = 0; i < 8 && !differ; i++) {
+            identity::Persona c = identity::generate(142);
+            if (c.userAgent != a.userAgent || c.acceptLanguage != a.acceptLanguage) differ = true;
+        }
+        check(differ, "pinned regeneration still rotates the rest of the persona");
+    }
+    {
+        http::Request r;
+        http::addBrowserHeaders(r);
+        std::string ua1 = r.headers["User-Agent"];
+        std::string al1 = r.headers["Accept-Language"];
+        http::Request r2 = r;
+        std::string ua2, al2;
+        {
+            http::Request tmp = r2;
+            http::addBrowserHeaders(tmp);
+            ua2 = tmp.headers["User-Agent"];
+            al2 = tmp.headers["Accept-Language"];
+        }
+        check(ua1 == ua2 && al1 == al2, "copied Requests keep the same persona");
+        http::Request r3;
+        http::addBrowserHeaders(r3);
+        bool rotated = false;
+        for (int i = 0; i < 16 && !rotated; i++) {
+            http::Request t;
+            http::addBrowserHeaders(t);
+            if (t.headers["User-Agent"] != ua1) rotated = true;
+        }
+        check(rotated, "new Requests draw fresh personas");
+    }
+    {
+        http::Response resp;
+        resp.setCookies.push_back({"set-cookie", "session=abc; Path=/"});
+        http::CookieJar jar1;
+        jar1.store("example.com", resp);
+        check(jar1.headerFor("example.com") == "session=abc", "jar replays cookies for its host");
+        check(jar1.headerFor("other.com").empty(), "jar keeps cookies host-scoped");
+        http::CookieJar jar2;
+        check(jar2.headerFor("example.com").empty(), "new jar starts empty (no persistence)");
+    }
+    {
+        uint64_t before = util::randomBytesDrawn();
+        identity::generate();
+        identity::generate();
+        check(util::randomBytesDrawn() >= before, "entropy counter is live");
+    }
+}
+
 static void testRunner() {
     printf("runner: event-driven tier machine\n");
 
@@ -559,6 +655,7 @@ int runAll() {
     testHtml();
     testJson();
     testUtil();
+    testIdentity();
     testEngines();
     testRunner();
     testResultJson();

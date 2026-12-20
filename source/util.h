@@ -37,6 +37,10 @@ std::string msHuman(int64_t ms);
 void randomBytes(void* out, size_t n);
 std::string randomHex(size_t nbytes);
 
+uint64_t randomSeed();
+
+uint64_t randomBytesDrawn();
+
 bool stdoutIsTty();
 bool stderrIsTty();
 extern bool g_noColor;

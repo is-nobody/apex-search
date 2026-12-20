@@ -2,6 +2,7 @@
 
 #include "html.h"
 #include "http.h"
+#include "identity.h"
 #include "json.h"
 #include "url.h"
 #include "util.h"
@@ -263,6 +264,7 @@ static void ddgFormContext(http::Request& r, const char* origin) {
 
 static Outcome ddgWeb(const std::string& query, int timeoutMs) {
     int64_t start = util::steadyMs();
+    auto persona = std::make_shared<identity::Persona>(identity::generate());
     auto left = [&]() {
         if (timeoutMs < 0) return 12000;
         int64_t l = timeoutMs - (util::steadyMs() - start);
@@ -276,6 +278,7 @@ static Outcome ddgWeb(const std::string& query, int timeoutMs) {
         req.body = "q=" + q(query) + "&b=&kl=wt-wt";
         ddgFormContext(req, "https://html.duckduckgo.com");
         req.timeoutMs = left();
+        req.persona = persona;
         http::Response r = http::fetch(req);
         fillInfo(out, r);
         if (!r.error.empty()) {
@@ -295,6 +298,7 @@ static Outcome ddgWeb(const std::string& query, int timeoutMs) {
         req.headers["Referer"] = "https://lite.duckduckgo.com/";
         req.headers["Sec-Fetch-Site"] = "same-origin";
         req.timeoutMs = left();
+        req.persona = persona;
         http::Response r = http::fetch(req);
         if (r.error.empty()) fillInfo(out, r);
         if (!r.error.empty()) {
@@ -427,6 +431,7 @@ static void startpageParse(const Document& doc, const http::Response&, const std
 
 static Outcome startpageCustom(const std::string& query, int timeoutMs) {
     int64_t start = util::steadyMs();
+    auto persona = std::make_shared<identity::Persona>(identity::generate());
     auto left = [&]() {
         if (timeoutMs < 0) return 12000;
         int64_t l = timeoutMs - (util::steadyMs() - start);
@@ -439,6 +444,7 @@ static Outcome startpageCustom(const std::string& query, int timeoutMs) {
         http::Request req;
         req.url = url;
         req.timeoutMs = left();
+        req.persona = persona;
         r = http::fetch(req);
         if (r.error.empty() && r.status == 200 && !looksBlocked(r)) break;
         walled = true;
@@ -599,6 +605,12 @@ static void googleHeaders(http::Request& r) {
     r.headers["Sec-Fetch-Site"] = "none";
 }
 
+static void bingHeaders(http::Request& r, const identity::Persona& p) {
+    r.headers["Accept-Language"] = p.acceptLanguage;
+    r.headers["Cookie"] = "_EDGE_CD=m=en-us; SRCHHPGUSR=SRCHLANG=en; "
+                         "_EDGE_S=mkt=en-us&ui=en-us";
+}
+
 static void googleParse(const Document& doc, const http::Response&, const std::string& base,
                         Outcome& out) {
     for (Node* h3 : doc.root.select("h3")) {
@@ -640,12 +652,6 @@ static void googleParse(const Document& doc, const http::Response&, const std::s
 
 static std::string bingUrl(const std::string& query) {
     return "https://www.bing.com/search?q=" + q(query) + "&mkt=en-US&setlang=en-US&cc=US&count=20";
-}
-
-static void bingHeaders(http::Request& r) {
-    r.headers["Accept-Language"] = "en-US,en;q=0.9";
-    r.headers["Cookie"] = "_EDGE_CD=m=en-us; SRCHHPGUSR=SRCHLANG=en; "
-                         "_EDGE_S=mkt=en-us&ui=en-us";
 }
 
 static void bingParse(const Document& doc, const http::Response&, const std::string& base,
@@ -718,8 +724,9 @@ Outcome search(const std::string& engineId, const std::string& query, int timeou
     http::Request req;
     req.url = sc->urlFor(query);
     req.timeoutMs = timeoutMs;
+    req.persona = std::make_shared<identity::Persona>(identity::generate());
     if (engineId == "google") googleHeaders(req);
-    if (engineId == "bing") bingHeaders(req);
+    if (engineId == "bing") bingHeaders(req, *req.persona);
     http::Response r = http::fetch(req);
     dumpResponse(engineId, "first", r);
     Outcome out;
