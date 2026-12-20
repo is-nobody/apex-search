@@ -10,6 +10,7 @@
 #include "util.h"
 
 #include <cstring>
+#include <mutex>
 
 namespace http {
 
@@ -40,6 +41,13 @@ namespace {
 std::map<std::string, std::map<std::string, std::string>>& cookieJar() {
     static std::map<std::string, std::map<std::string, std::string>> jar;
     return jar;
+}
+
+std::mutex& cookieMu() {
+    // Function-local so the mutex outlives every user (no exit-time teardown
+    // race with detached search workers still in flight).
+    static std::mutex mu;
+    return mu;
 }
 
 std::string headerValue(const std::map<std::string, std::string>& headers,
@@ -144,11 +152,14 @@ void storeCookies(const std::string& host, const Response& resp) {
         if (eq == std::string::npos) continue;
         std::string name = util::trim(kv.substr(0, eq));
         std::string value = util::trim(kv.substr(eq + 1));
-        if (!name.empty()) cookieJar()[host][name] = value;
+        if (name.empty()) continue;
+        std::lock_guard<std::mutex> lk(cookieMu());
+        cookieJar()[host][name] = value;
     }
 }
 
 std::string cookieHeader(const std::string& host) {
+    std::lock_guard<std::mutex> lk(cookieMu());
     auto it = cookieJar().find(host);
     if (it == cookieJar().end() || it->second.empty()) return "";
     std::string out;

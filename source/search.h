@@ -32,7 +32,12 @@ struct SearchResult {
 
 extern const std::vector<std::vector<std::string>>& tiers();
 
+// Window length of each tier, in units of the tier timeout: tiers 1 and 2 wait
+// one unit (default 1s), tier 3 waits five units (5s) before the sequence
+// cycles back to tier 1.
+extern const std::vector<int>& tierWindows();
+
 SearchResult run(const std::string& query, engines::Section section,
-                 int tierTimeoutMs = 1000);
+                 int tierTimeoutMs = 1000, int maxCycles = 3);
 
 }

@@ -280,11 +280,17 @@ static void testEngines() {
         check(found, "cloak destination anchor found");
     }
     auto& tiers = search::tiers();
-    bool layout = tiers.size() == 4 && tiers[0][0] == "brave" && tiers[0][1] == "duckduckgo" &&
-                  tiers[1][0] == "startpage" && tiers[1][1] == "mojeek" &&
-                  tiers[2][0] == "ecosia" && tiers[2][1] == "yahoo" &&
-                  tiers[3][0] == "google" && tiers[3][1] == "bing";
+    bool layout = tiers.size() == 3 &&
+                  tiers[0].size() == 3 && tiers[0][0] == "brave" &&
+                  tiers[0][1] == "duckduckgo" && tiers[0][2] == "startpage" &&
+                  tiers[1].size() == 3 && tiers[1][0] == "mojeek" &&
+                  tiers[1][1] == "ecosia" && tiers[1][2] == "yahoo" &&
+                  tiers[2].size() == 3 && tiers[2][0] == "google" &&
+                  tiers[2][1] == "bing" && tiers[2][2] == "mojeek";
     check(layout, "tier table layout");
+    auto& windows = search::tierWindows();
+    check(windows.size() == 3 && windows[0] == 1 && windows[1] == 1 && windows[2] == 5,
+          "tier windows 1/1/5 units");
     bool ids = true;
     auto& idsv = engines::engineIds();
     const char* want[] = {"duckduckgo", "brave", "startpage", "mojeek",

@@ -26,19 +26,22 @@ const char* const kUsage =
     "Options:\n"
     "  -s, --section all|images|videos   result section (default: all)\n"
     "  -o, --output plain|json            output format (default: plain)\n"
-    "  -t, --tier-timeout MS             budget per tier 1..3 in ms (default: 1000;\n"
-    "                                    tier 4 always waits as long as needed)\n"
+    "  -t, --tier-timeout MS             tier window unit in ms (default: 1000;\n"
+    "                                    tiers 1-2 wait 1 unit, tier 3 waits 5)\n"
+    "  -c, --cycles N                     tier-cycle retries before giving up\n"
+    "                                    (default: 3; tier 3 loops back to tier 1)\n"
     "  -e, --engine ID                   query exactly one engine (brave, duckduckgo,\n"
     "                                    startpage, mojeek, ecosia, yahoo, google, bing)\n"
     "  -v, --verbose                     show the tier fallback trace\n"
     "  -n, --limit N                     print at most N results (default: 20)\n"
     "  -h, --help                        this help\n"
     "\n"
-    "Tiers (in fallback order):\n"
-    "  1  brave.com, duckduckgo.com      (default; ~1s budget, then fall back)\n"
-    "  2  startpage.com, mojeek.com\n"
-    "  3  ecosia.org, yahoo.com\n"
-    "  4  google.com, bing.com           (no timeout, no fallback)\n";
+    "Tiers (3 engines fired simultaneously per tier, in fallback order):\n"
+    "  1  brave.com, duckduckgo.com, startpage.com   (~1s window, then fall back)\n"
+    "  2  mojeek.com, ecosia.org, yahoo.com          (~1s window, then fall back)\n"
+    "  3  google.com, bing.com, mojeek.com           (~5s window, then cycle to tier 1)\n"
+    "\n"
+    "Tiers fire on a strict stagger; whichever engine answers first wins.\n";
 
 engines::Section sectionFrom(const std::string& s) {
     if (s == "images" || s == "img" || s == "i") return engines::Section::Images;
@@ -47,7 +50,7 @@ engines::Section sectionFrom(const std::string& s) {
 }
 
 int cmdSearch(const std::string& query, engines::Section section, const std::string& engineFilter,
-              bool jsonOut, bool verbose, int tierTimeout, int limit) {
+              bool jsonOut, bool verbose, int tierTimeout, int cycles, int limit) {
     if (util::trim(query).empty()) {
         fprintf(stderr, "empty query\n");
         return 2;
@@ -78,7 +81,7 @@ int cmdSearch(const std::string& query, engines::Section section, const std::str
         r.attempts = attempts;
         r.totalElapsedMs = util::steadyMs() - t0;
     } else {
-        r = search::run(query, section, tierTimeout);
+        r = search::run(query, section, tierTimeout, cycles);
     }
 
     if (!r.ok) {
@@ -212,7 +215,7 @@ int main(int argc, char** argv) {
 
     std::string query, section = "all", output = "plain", engine;
     bool verbose = false;
-    int tierTimeout = 1000, limit = 20, servePort = -1;
+    int tierTimeout = 1000, limit = 20, cycles = 3, servePort = -1;
 
     std::vector<std::string> positional;
     for (int i = 1; i < argc; i++) {
@@ -245,6 +248,9 @@ int main(int argc, char** argv) {
         } else if (a == "-t" || a == "--tier-timeout") {
             tierTimeout = atoi(next("--tier-timeout").c_str());
             if (tierTimeout <= 0) tierTimeout = 1000;
+        } else if (a == "-c" || a == "--cycles") {
+            cycles = atoi(next("--cycles").c_str());
+            if (cycles <= 0) cycles = 3;
         } else if (a == "-n" || a == "--limit") {
             limit = atoi(next("--limit").c_str());
             if (limit <= 0) limit = 20;
@@ -286,5 +292,5 @@ int main(int argc, char** argv) {
         printf("%s", kUsage);
         return 0;
     }
-    return cmdSearch(joined, sectionFrom(section), engine, jsonOut, verbose, tierTimeout, limit);
+    return cmdSearch(joined, sectionFrom(section), engine, jsonOut, verbose, tierTimeout, cycles, limit);
 }

@@ -7,8 +7,10 @@
 #include "util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 
 namespace engines {
@@ -193,10 +195,14 @@ static std::string resolveBraveCloak(const std::string& u) {
     static std::map<std::string, std::string> cache;
     static size_t cacheCount = 0;
 
-    std::lock_guard<std::mutex> lock(mu);
-    auto it = cache.find(u);
-    if (it != cache.end()) return it->second;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        auto it = cache.find(u);
+        if (it != cache.end()) return it->second;
+    }
 
+    // Fetch outside the lock so one slow cloak lookup cannot serialize the
+    // other engine workers (they never share a Brave cloak URL anyway).
     std::string target;
     http::Response r = http::get(u, 4000);
     if (r.error.empty()) {
@@ -207,9 +213,12 @@ static std::string resolveBraveCloak(const std::string& u) {
             target = cloakDestinationFromHtml(r.body);
     }
 
-    if (cacheCount >= 256) { cache.clear(); cacheCount = 0; }
-    cache[u] = target;
-    cacheCount++;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        if (cacheCount >= 256) { cache.clear(); cacheCount = 0; }
+        cache[u] = target;
+        cacheCount++;
+    }
     if (!target.empty() && getenv("APEX_DEBUG_HTTP"))
         fprintf(stderr, "[apex-cloak] %s -> %s\n", u.c_str(), target.c_str());
     return target;
@@ -1184,9 +1193,11 @@ static const Scraper kScrapers[] = {
 };
 
 const std::vector<std::string>& engineIds() {
-    static std::vector<std::string> ids;
-    if (ids.empty())
-        for (const auto& s : kScrapers) ids.push_back(s.id);
+    static std::vector<std::string> ids = [] {
+        std::vector<std::string> v;
+        for (const auto& s : kScrapers) v.push_back(s.id);
+        return v;
+    }();
     return ids;
 }
 
@@ -1194,9 +1205,10 @@ static void dumpResponse(const std::string& engine, const char* tag,
                          const http::Response& r) {
     const char* dir = getenv("APEX_DUMP_DIR");
     if (!dir || !*dir) return;
-    static int counter = 0;
+    static std::atomic<int> counter{0};
     char path[1024];
-    snprintf(path, sizeof path, "%s/%s_%s_%d.html", dir, engine.c_str(), tag, counter++);
+    snprintf(path, sizeof path, "%s/%s_%s_%d.html", dir, engine.c_str(), tag,
+             counter.fetch_add(1));
     FILE* f = fopen(path, "wb");
     if (!f) return;
     fprintf(f, "<!-- apex dump engine=%s tag=%s url=%s status=%d error=%s elapsed=%lldms -->\n",
