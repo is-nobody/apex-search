@@ -61,4 +61,6 @@ Outcome parseCapture(const std::string& engineId, Section s, const std::string& 
 
 std::string unwrapRedirect(const std::string& url);
 
+bool isBraveCloak(const std::string& url);
+
 }

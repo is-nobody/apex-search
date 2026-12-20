@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 namespace engines {
 
@@ -132,6 +133,7 @@ static void genericImages(const Document& doc, const std::string& base,
         if (Node* a = img->closest("a")) {
             std::string href = absolutize(base, attrOf(a, "href"));
             r.pageUrl = unwrapRedirect(href);
+            if (r.pageUrl.empty() && !href.empty()) r.pageUrl = href;
         }
         out.push_back(r);
         if (out.size() >= 40) return;
@@ -145,6 +147,7 @@ static void genericVideos(const Document& doc, const std::string& base,
     for (Node* a : doc.root.select("a")) {
         std::string href = absolutize(base, attrOf(a, "href"));
         href = unwrapRedirect(href);
+        if (href.empty()) continue;
         auto p = url::parse(href);
         if (!p) continue;
         bool isVideo = false;
@@ -165,6 +168,52 @@ static void genericVideos(const Document& doc, const std::string& base,
     }
 }
 
+bool isBraveCloak(const std::string& u) {
+    auto p = url::parse(u);
+    if (!p) return false;
+    if (!util::endsWith(p->host, "search.brave.com") && !util::endsWith(p->host, "brave.com"))
+        return false;
+    return p->path == "/go" || p->path.rfind("/go/", 0) == 0;
+}
+
+static std::string cloakDestinationFromHtml(const std::string& body) {
+    html::Document doc;
+    if (!doc.parse(body)) return "";
+    for (Node* a : doc.root.select("a")) {
+        const std::string* cls = a->attr("class");
+        if (!cls || cls->find("destination") == std::string::npos) continue;
+        const std::string* href = a->attr("href");
+        if (href && href->rfind("http", 0) == 0) return *href;
+    }
+    return "";
+}
+
+static std::string resolveBraveCloak(const std::string& u) {
+    static std::mutex mu;
+    static std::map<std::string, std::string> cache;
+    static size_t cacheCount = 0;
+
+    std::lock_guard<std::mutex> lock(mu);
+    auto it = cache.find(u);
+    if (it != cache.end()) return it->second;
+
+    std::string target;
+    http::Response r = http::get(u, 4000);
+    if (r.error.empty()) {
+        if (r.status >= 300 && r.status < 400 && !r.finalUrl.empty() &&
+            !isBraveCloak(r.finalUrl))
+            target = r.finalUrl;
+        else if (r.status == 200 && !r.body.empty())
+            target = cloakDestinationFromHtml(r.body);
+    }
+
+    if (cacheCount >= 256) { cache.clear(); cacheCount = 0; }
+    cache[u] = target;
+    cacheCount++;
+    if (!target.empty() && getenv("APEX_DEBUG_HTTP"))
+        fprintf(stderr, "[apex-cloak] %s -> %s\n", u.c_str(), target.c_str());
+    return target;
+}
 
 std::string unwrapRedirect(const std::string& u) {
     if (u.empty()) return u;
@@ -198,6 +247,7 @@ std::string unwrapRedirect(const std::string& u) {
         std::string dec = util::base64Decode(t->substr(2), true);
         if (!dec.empty() && dec.rfind("http", 0) == 0) return dec;
     }
+    if (isBraveCloak(u)) return resolveBraveCloak(u);
     return u;
 }
 
@@ -429,7 +479,7 @@ static void braveParse(Section s, const Document& doc, const http::Response& res
             if (sn->hasClass("ad") || sn->hasClass("result--ad")) continue;
             Node* a = sn->selectFirst("a");
             if (!a) continue;
-            std::string href = absolutize(base, attrOf(a, "href"));
+            std::string href = unwrapRedirect(absolutize(base, attrOf(a, "href")));
             if (href.rfind("http", 0) != 0) continue;
             Node* titleNode = sn->selectFirst("div", "title");
             std::string title;
@@ -505,6 +555,7 @@ static void braveParse(Section s, const Document& doc, const http::Response& res
                 if (te == std::string::npos || ue == std::string::npos) continue;
                 std::string title = body.substr(ts, te - ts);
                 std::string page = body.substr(us, ue - us);
+                if (isBraveCloak(page)) page = resolveBraveCloak(page);
                 if (page.rfind("http", 0) != 0) continue;
                 ImageResult r;
                 r.title = util::utf8Truncate(html::decodeEntities(title), 200);
@@ -520,13 +571,13 @@ static void braveParse(Section s, const Document& doc, const http::Response& res
             for (Node* a : doc.root.select("a")) {
                 Node* img = a->selectFirst("img");
                 if (!img) continue;
-                std::string href = absolutize(base, attrOf(a, "href"));
+                std::string href = unwrapRedirect(absolutize(base, attrOf(a, "href")));
                 std::string src = attrOf(img, "src");
                 if (src.empty()) src = attrOf(img, "data-src");
                 if (src.empty()) continue;
                 ImageResult r;
                 r.title = util::utf8Truncate(textOf(img), 200);
-                r.pageUrl = unwrapRedirect(href);
+                r.pageUrl = href;
                 r.thumbUrl = src;
                 r.imageUrl = src;
                 if (!r.title.empty() && !r.thumbUrl.empty())

@@ -28,7 +28,7 @@ struct Request {
     int timeoutMs = 10000;
     int maxRedirects = 5;
     bool useCookies = true;
-    bool http2 = true;
+    bool http2 = false;
 };
 
 Response fetch(const Request& req);

@@ -246,6 +246,39 @@ static void testEngines() {
           "unwrap google /url?q=");
     check(engines::unwrapRedirect("https://example.com/page") == "https://example.com/page",
           "unwrap passthrough");
+    {
+        check(engines::isBraveCloak(
+                  "https://search.brave.com/go/v1/Ab9yjcbXOD5?q=hi&source=web"),
+              "cloak detect /go/v1/");
+        check(engines::isBraveCloak("https://search.brave.com/search?q=hi") == false,
+              "serp is not a cloak");
+        check(engines::isBraveCloak("https://www.merriam-webster.com/dictionary/hi") == false,
+              "direct link is not a cloak");
+        check(engines::isBraveCloak("https://example.com/go/somewhere") == false,
+              "non-brave /go/ is not a cloak");
+    }
+    {
+        html::Document doc;
+        std::string page = "<main><p>The link you followed is sending you to "
+                           "<strong class=\"host\">www.merriam-webster.com</strong>: "
+                           "<a class=\"destination svelte-12edz7s\" "
+                           "href=\"https://www.merriam-webster.com/dictionary/hi\">"
+                           "https://www.merriam-webster.com/dictionary/hi</a></p>"
+                           "<div class=\"actions\"><a href=\"/\" class=\"button\">Continue</a>"
+                           "<a href=\"https://www.merriam-webster.com/dictionary/hi\" "
+                           "rel=\"noopener\" class=\"button kind--filled\">Continue to this site"
+                           "</a></div></main>";
+        check(doc.parse(page), "cloak interstitial parses");
+        bool found = false;
+        for (auto* a : doc.root.select("a")) {
+            const std::string* cls = a->attr("class");
+            const std::string* href = a->attr("href");
+            if (cls && cls->find("destination") != std::string::npos && href &&
+                *href == "https://www.merriam-webster.com/dictionary/hi")
+                found = true;
+        }
+        check(found, "cloak destination anchor found");
+    }
     auto& tiers = search::tiers();
     bool layout = tiers.size() == 4 && tiers[0][0] == "brave" && tiers[0][1] == "duckduckgo" &&
                   tiers[1][0] == "startpage" && tiers[1][1] == "mojeek" &&
