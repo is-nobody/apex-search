@@ -34,11 +34,14 @@ void search_attempt_copy(search_attempt* dst, const search_attempt* src);
 // final race outcome: the winning engine, its results and the full trace
 typedef struct search_result {
     bool ok;                          // true when some engine won the race
+    engines_kind kind;                // which kind of search was run
     apx_str engine;                   // winning engine id
     int tier;                         // tier the winner ran in
     apx_str error;                    // error text when nothing won
     engines_web_result* web;          // deduped web results
     size_t web_n, web_cap;            // result count and capacity
+    engines_image_result* images;     // deduped image results
+    size_t images_n, images_cap;      // image count and capacity
     search_attempt* attempts;         // full attempt trace
     size_t attempts_n, attempts_cap;  // attempt count and capacity
     int64_t total_elapsed_ms;         // wall time of the whole search
@@ -48,7 +51,7 @@ typedef struct search_result {
 void search_result_init(search_result* r);
 // free all storage owned by a search result
 void search_result_free(search_result* r);
-// return the number of web results
+// return the number of results the result kind carries
 size_t search_result_count(const search_result* r);
 
 // one fallback tier: a set of engines fired in parallel
@@ -57,13 +60,18 @@ typedef struct search_tier_info {
     size_t n;                    // number of engines in this tier
 } search_tier_info;
 
-// return the static tier table and write the tier count to n_tiers
+// return the static web tier table and write the tier count to n_tiers
 const search_tier_info* search_tiers(size_t* n_tiers);
+// return the static image tier table and write the tier count to n_tiers;
+// only engines with an image flow are listed, in the same fallback order
+const search_tier_info* search_image_tiers(size_t* n_tiers);
 // return the static per-tier window units and write the count to n
 const int* search_tier_windows(size_t* n);
 
 // remove duplicate urls in place, keeping the first occurrence
 void search_dedupe_web(engines_web_result** v, size_t* n);
+// remove duplicate image urls in place, keeping the first occurrence
+void search_dedupe_images(engines_image_result** v, size_t* n);
 
 // serialize a whole search result to json, honoring limit and with_attempts
 void search_result_json(apx_str* out, const char* query, const search_result* r, int limit,
@@ -73,6 +81,7 @@ void search_result_json(apx_str* out, const char* query, const search_result* r,
 void search_attempt_json(apx_str* out, const search_attempt* a);
 
 // run the tiered engine race and fill res
-void search_run(search_result* res, const char* query, int tier_timeout_ms, int max_cycles);
+void search_run(search_result* res, engines_kind kind, const char* query, int tier_timeout_ms,
+                int max_cycles);
 
 #endif

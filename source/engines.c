@@ -27,12 +27,25 @@ void engines_web_result_free(engines_web_result* r) {
     apx_str_free(&r->snippet);                  // free snippet
 }
 
+// resets an image result to an empty state
+void engines_image_result_init(engines_image_result* r) {
+    memset(r, 0, sizeof *r);                    // zero all fields
+}
+
+// frees all strings owned by an image result
+void engines_image_result_free(engines_image_result* r) {
+    apx_str_free(&r->title);                    // free title
+    apx_str_free(&r->image_url);               // free image url
+    apx_str_free(&r->thumb_url);               // free thumb url
+    apx_str_free(&r->page_url);                // free page url
+}
+
 // resets an outcome to an empty state
 void engines_outcome_init(engines_outcome* o) {
     memset(o, 0, sizeof *o);                    // zero all fields
 }
 
-// frees an outcome and its web result array
+// frees an outcome and both its result arrays
 void engines_outcome_free(engines_outcome* o) {
     apx_str_free(&o->error);                   // free error string
     apx_str_free(&o->engine_info);             // free info string
@@ -40,14 +53,19 @@ void engines_outcome_free(engines_outcome* o) {
     free(o->web);                               // free the result array
     o->web = NULL;                              // clear array pointer
     o->web_n = o->web_cap = 0;                  // reset count and capacity
+    for (size_t i = 0; i < o->images_n; i++) engines_image_result_free(&o->images[i]);  // each image
+    free(o->images);                            // free the image result array
+    o->images = NULL;                           // clear array pointer
+    o->images_n = o->images_cap = 0;            // reset count and capacity
 }
 
-// deep-copies an outcome, duplicating every web result
+// deep-copies an outcome, duplicating every web and image result
 void engines_outcome_copy(engines_outcome* dst, const engines_outcome* src) {
     engines_outcome_init(dst);                  // start from empty
     dst->ok = src->ok;                          // copy status flags
     dst->blocked = src->blocked;
     dst->timeout = src->timeout;
+    dst->kind = src->kind;                      // copy the search kind
     apx_str_assign(&dst->error, apx_cstr(&src->error), src->error.len);
     apx_str_assign(&dst->engine_info, apx_cstr(&src->engine_info), src->engine_info.len);
     for (size_t i = 0; i < src->web_n; i++) {   // clone each result
@@ -64,11 +82,28 @@ void engines_outcome_copy(engines_outcome* dst, const engines_outcome* src) {
         }
         dst->web[dst->web_n++] = r;             // store the clone
     }
+    for (size_t i = 0; i < src->images_n; i++) {  // clone each image result
+        engines_image_result r;
+        engines_image_result_init(&r);
+        apx_str_assign(&r.title, apx_cstr(&src->images[i].title), src->images[i].title.len);
+        apx_str_assign(&r.image_url, apx_cstr(&src->images[i].image_url), src->images[i].image_url.len);
+        apx_str_assign(&r.thumb_url, apx_cstr(&src->images[i].thumb_url), src->images[i].thumb_url.len);
+        apx_str_assign(&r.page_url, apx_cstr(&src->images[i].page_url), src->images[i].page_url.len);
+        r.width = src->images[i].width;
+        r.height = src->images[i].height;
+        if (dst->images_n == dst->images_cap) {  // array full: grow
+            dst->images_cap = dst->images_cap ? dst->images_cap * 2 : 8;  // double capacity
+            dst->images = (engines_image_result*)realloc(dst->images,
+                                                        dst->images_cap * sizeof(engines_image_result));
+            if (!dst->images) apx_oom();       // abort on OOM
+        }
+        dst->images[dst->images_n++] = r;       // store the clone
+    }
 }
 
-// returns the number of collected web results
+// returns the number of results the outcome kind carries
 size_t engines_outcome_count(const engines_outcome* o) {
-    return o->web_n;                            // stored result count
+    return o->kind == ENGINES_IMAGES ? o->images_n : o->web_n;  // kind-relevant count
 }
 
 // appends a web result, growing the array geometrically
@@ -84,6 +119,24 @@ void engines_outcome_push_web(engines_outcome* o, apx_str title, apx_str url, ap
     r->url = url;                               // transfer url
     r->display_url = display_url;               // transfer display url
     r->snippet = snippet;                       // transfer snippet
+}
+
+// appends an image result, growing the array geometrically
+void engines_outcome_push_image(engines_outcome* o, apx_str title, apx_str image_url,
+                                apx_str thumb_url, apx_str page_url, int width, int height) {
+    if (o->images_n == o->images_cap) {         // array full: grow
+        o->images_cap = o->images_cap ? o->images_cap * 2 : 8;  // double capacity, start at 8
+        o->images = (engines_image_result*)realloc(o->images,
+                                                   o->images_cap * sizeof(engines_image_result));
+        if (!o->images) apx_oom();              // abort on OOM
+    }
+    engines_image_result* r = &o->images[o->images_n++];  // take the next slot
+    r->title = title;                           // transfer title
+    r->image_url = image_url;                   // transfer image url
+    r->thumb_url = thumb_url;                  // transfer thumb url
+    r->page_url = page_url;                     // transfer page url
+    r->width = width;                           // pixel width, 0 when unknown
+    r->height = height;                         // pixel height, 0 when unknown
 }
 
 // extracts and trims the text content of a node
@@ -2047,6 +2100,1155 @@ static void yep_web(engines_outcome* out, const char* query, int timeout_ms) {
     identity_persona_free(&persona);
 }
 
+// ---------------------------------------------------------------------------
+// image search flows
+//
+// ten of the twelve engines also serve image results; mojeek (usable but
+// very thin image coverage) and yep (no image endpoint) stay web-only. every
+// image flow fills the images array of an engines_outcome whose kind is
+// ENGINES_IMAGES, caps at K_IMAGE_CAP results and leaves web empty.
+// ---------------------------------------------------------------------------
+
+// per-engine image cap: "first 25, or everything when fewer were returned"
+#define K_IMAGE_CAP 25
+
+// scans the content of a js/json string literal starting just past the opening
+// quote; returns a pointer to the closing quote or null when the text ends
+// first. backslash escapes are stepped over so embedded quotes cannot end
+// the scan, which keeps marker scanning safe against \" inside values
+static const char* scan_literal(const char* s) {
+    bool esc = false;                           // previous char was a backslash
+    for (const char* p = s; *p; p++) {           // scan to the terminator
+        if (esc) {                              // escaped char: never special
+            esc = false;
+            continue;
+        }
+        if (*p == '\\') {                       // next char is escaped
+            esc = true;
+            continue;
+        }
+        if (*p == '"') return p;                // unescaped quote: literal ends
+    }
+    return NULL;                                // unterminated literal
+}
+
+// decodes the escaped content of a js/json string literal into out; the raw
+// bytes are wrapped into a tiny json document so the json parser handles
+// \u escapes, and are kept as-is when the wrapper would not parse
+static void decode_literal(apx_str* out, const char* raw, size_t n) {
+    if (n > 8192) {                             // oversize: not worth wrapping
+        apx_str_assign(out, raw, n);            // keep the raw bytes
+        return;
+    }
+    apx_str tmp = {0}, wrapper = {0};
+    apx_str_assign(&tmp, raw, n);               // copy the literal content
+    apx_str_append_c(&wrapper, "{\"v\":\"");    // tiny wrapper document
+    apx_str_append_str(&wrapper, &tmp);
+    apx_str_append_c(&wrapper, "\"}");
+    json_value* v = json_parse(apx_cstr(&wrapper), 32);
+    const json_value* val = v ? json_get(v, "v") : NULL;
+    if (json_is_string(val)) {                  // wrapper parsed: real decode
+        apx_str_clear(out);
+        apx_str_assign_c(out, json_as_string(val));
+    } else {
+        apx_str_assign(out, raw, n);            // decode failed: keep raw
+    }
+    json_value_free(v);
+    apx_str_free(&tmp);
+    apx_str_free(&wrapper);
+}
+
+// finds the earliest occurrence of key:"value" or "key":"value" inside
+// [from,to); svelte payloads quote values but not keys, json quotes both.
+// writes the decoded value into out and returns true when the key was found
+static bool window_str(apx_str* out, const char* from, const char* to, const char* key) {
+    if (!from || !to || from >= to || !*from) return false;  // empty window
+    apx_str quoted = {0}, bare = {0};
+    apx_str_append_c(&quoted, "\"");            // "key":"
+    apx_str_append_c(&quoted, key);
+    apx_str_append_c(&quoted, "\":\"");
+    apx_str_append_c(&bare, key);               // key:"
+    apx_str_append_c(&bare, ":\"");
+    size_t nq = quoted.len, nb = bare.len;      // pattern sizes for skipping
+    const char* hit_q = strstr(from, apx_cstr(&quoted));
+    const char* hit_b = strstr(from, apx_cstr(&bare));
+    if (hit_q && hit_q >= to) hit_q = NULL;     // quoted key outside the window
+    if (hit_b && hit_b >= to) hit_b = NULL;     // bare key outside the window
+    const char* hit = NULL;                     // whichever pattern hits first
+    size_t skip = 0;                            // bytes from hit to the value
+    if (hit_q && hit_b) {
+        hit = hit_q < hit_b ? hit_q : hit_b;    // earliest of the two
+        skip = hit_q < hit_b ? nq : nb;
+    } else if (hit_q) {
+        hit = hit_q;                            // only the quoted form matched
+        skip = nq;
+    } else if (hit_b) {
+        hit = hit_b;                            // only the bare form matched
+        skip = nb;
+    }
+    apx_str_free(&quoted);
+    apx_str_free(&bare);
+    if (!hit) return false;                     // key absent in the window
+    const char* v = hit + skip;                 // value starts after the marker
+    const char* end = scan_literal(v);          // closing quote of the value
+    if (!end || end >= to) return false;        // literal leaks past the window
+    decode_literal(out, v, (size_t)(end - v));  // unescape into out
+    return true;
+}
+
+// finds key:N or "key":N inside [from,to) and writes it to out; returns
+// true when a number was found
+static bool window_int(int* out, const char* from, const char* to, const char* key) {
+    if (!from || !to || from >= to || !*from) return false;  // empty window
+    apx_str quoted = {0}, bare = {0};
+    apx_str_append_c(&quoted, "\"");            // "key":
+    apx_str_append_c(&quoted, key);
+    apx_str_append_c(&quoted, "\":");
+    apx_str_append_c(&bare, key);               // key:
+    apx_str_append_c(&bare, ":");
+    const char* hit_q = strstr(from, apx_cstr(&quoted));
+    const char* hit_b = strstr(from, apx_cstr(&bare));
+    if (hit_q && hit_q >= to) hit_q = NULL;     // quoted key outside the window
+    if (hit_b && hit_b >= to) hit_b = NULL;     // bare key outside the window
+    const char* hit = NULL;
+    size_t skip = 0;
+    if (hit_q && hit_b) {
+        hit = hit_q < hit_b ? hit_q : hit_b;
+        skip = hit_q < hit_b ? quoted.len : bare.len;
+    } else if (hit_q) {
+        hit = hit_q;
+        skip = quoted.len;
+    } else if (hit_b) {
+        hit = hit_b;
+        skip = bare.len;
+    }
+    apx_str_free(&quoted);
+    apx_str_free(&bare);
+    if (!hit) return false;                     // key absent in the window
+    const char* p = hit + skip;                 // number starts here
+    while (p < to && (*p == ' ' || *p == '\t')) p++;  // skip stray padding
+    bool neg = false;
+    if (p < to && *p == '-') {                  // negative numbers count too
+        neg = true;
+        p++;
+    }
+    if (p >= to || *p < '0' || *p > '9') return false;  // no digits at all
+    long v = 0;                                 // bounded accumulate
+    while (p < to && *p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');                // one digit at a time
+        if (v > 1000000) v = 1000000;           // clamp absurd values
+        p++;
+    }
+    *out = neg ? -(int)v : (int)v;              // store the parsed number
+    return true;
+}
+
+// pushes one image when the required urls are present; width/height may stay
+// zero. the caller keeps ownership of every field the push did not adopt
+static void push_image(engines_outcome* out, apx_str* title, apx_str* image, apx_str* thumb,
+                       apx_str* page, int width, int height) {
+    if (image->len == 0 || !util_starts_with(apx_cstr(image), "http")) return;  // need media
+    if (thumb->len == 0) apx_str_assign(thumb, apx_cstr(image), image->len);   // image as thumb
+    if (title->len > 300) {                     // trim absurdly long titles
+        apx_str trunc = {0};
+        util_utf8_truncate(&trunc, apx_cstr(title), 300);
+        apx_str_free(title);
+        *title = trunc;
+    }
+    engines_outcome_push_image(out, *title, *image, *thumb, *page, width, height);
+    *title = (apx_str){0};                      // ownership moved to the array
+    *image = (apx_str){0};
+    *thumb = (apx_str){0};
+    *page = (apx_str){0};
+}
+
+// one persona-driven fetch; r is initialized here and owned by the caller
+static void persona_fetch(http_response* r, const char* url, const identity_persona* persona,
+                          int timeout_ms) {
+    http_request req;
+    http_request_init(&req);
+    apx_str_assign_c(&req.url, url);
+    req.timeout_ms = timeout_ms;
+    req.persona = (identity_persona*)malloc(sizeof(identity_persona));
+    if (!req.persona) apx_oom();                // abort on OOM
+    identity_persona_init(req.persona);
+    identity_persona_copy(req.persona, persona);  // request owns its copy
+    http_response_init(r);
+    http_fetch(r, &req);
+    http_request_free(&req);
+}
+
+// classifies the outcome of an image flow: ok with results, or a classified
+// error (transport text, timeout, bot wall, http status, nothing parsed)
+static void finish_image_outcome(engines_outcome* out, const http_response* r) {
+    if (out->images_n > 0) {                    // results were parsed
+        out->ok = true;
+        apx_str_clear(&out->error);
+        out->timeout = false;
+        out->blocked = false;
+        return;
+    }
+    if (out->error.len) return;                 // first error already recorded
+    if (out->timeout) {
+        apx_str_assign_c(&out->error, "timeout");
+        return;
+    }
+    if (r && (r->status == 403 || r->status == 429 || r->status == 503 ||
+             (r->body.len && looks_blocked(r)))) {
+        out->blocked = true;                    // bot wall detected
+        apx_str_assign_c(&out->error, "blocked page");
+        return;
+    }
+    if (r && r->status && r->status != 200) {
+        char buf[64];
+        snprintf(buf, sizeof buf, "http status %d", r->status);
+        apx_str_assign_c(&out->error, buf);
+        return;
+    }
+    apx_str_assign_c(&out->error, "no results parsed");
+}
+
+// builds a bing image search url
+static void bing_images_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://www.bing.com/images/search?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&mkt=en-US&setlang=en-US&cc=US&count=60");
+    apx_str_free(&enc);
+}
+
+// parses bing image tiles: every a.iusc carries an m attribute with a json
+// payload holding purl (page), murl (full image) and turl (thumbnail); the
+// inner img alt text carries the title
+static void bing_images_parse(const html_document* doc, const http_response* resp,
+                              const char* base, engines_outcome* out) {
+    (void)resp;
+    (void)base;                                 // m payloads are absolute urls
+    html_node** as = NULL;
+    size_t as_n = 0;
+    html_node_select(&doc->root, "a", "iusc", &as, &as_n);  // image tile anchors
+    for (size_t i = 0; i < as_n && out->images_n < K_IMAGE_CAP; i++) {
+        html_node* a = as[i];
+        const char* m = html_node_attr(a, "m");  // json payload in the attribute
+        if (!m || !m[0]) continue;              // tile without metadata
+        json_value* v = json_parse(m, 32);
+        const char* murl = json_as_string(json_get(v, "murl"));  // full image
+        const char* turl = json_as_string(json_get(v, "turl"));  // thumbnail
+        const char* purl = json_as_string(json_get(v, "purl"));  // source page
+        apx_str title = {0}, image = {0}, thumb = {0}, page = {0};
+        if (util_starts_with(murl, "http")) {
+            apx_str_assign_c(&image, murl);    // full-size image url
+            if (util_starts_with(turl, "http")) apx_str_assign_c(&thumb, turl);
+            if (util_starts_with(purl, "http")) apx_str_assign_c(&page, purl);
+            html_node* img = html_node_select_first(a, "img", NULL);  // tile img
+            attr_of(&title, img, "alt");        // alt text carries the title
+            if (title.len == 0) text_of(&title, a);  // last resort: anchor text
+            push_image(out, &title, &image, &thumb, &page, 0, 0);  // no dims
+        }
+        apx_str_free(&title);                   // not moved when skipped
+        apx_str_free(&image);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        json_value_free(v);
+    }
+    free(as);
+}
+
+// builds a google image search url
+static void google_images_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://www.google.com/search?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&tbm=isch&safe=active");
+    apx_str_free(&enc);
+}
+
+// parses google image results from /imgres?imgurl=...&imgrefurl=...&w=..&h=..
+// anchors; the inner img gives the thumbnail and its alt text the title
+static void google_images_parse(const html_document* doc, const http_response* resp,
+                                const char* base, engines_outcome* out) {
+    (void)resp;
+    (void)base;                                 // imgres params are absolute
+    html_node** as = NULL;
+    size_t as_n = 0;
+    html_node_select(&doc->root, "a", NULL, &as, &as_n);  // every anchor
+    for (size_t i = 0; i < as_n && out->images_n < K_IMAGE_CAP; i++) {
+        html_node* a = as[i];
+        const char* href = html_node_attr(a, "href");  // anchor target
+        if (!href || !strstr(href, "/imgres?")) continue;  // not an image link
+        apx_str image = {0}, page = {0}, thumb = {0}, title = {0};
+        url_get_param(&image, href, "imgurl");  // full-size image url
+        if (!util_starts_with(apx_cstr(&image), "http")) {  // some layouts
+            apx_str_free(&image);               // keep the url in q= instead
+            url_get_param(&image, href, "q");
+        }
+        url_get_param(&page, href, "imgrefurl");  // page hosting the image
+        int width = 0, height = 0;
+        {
+            apx_str w = {0}, h = {0};
+            url_get_param(&w, href, "w");       // pixel width parameter
+            url_get_param(&h, href, "h");       // pixel height parameter
+            width = atoi(apx_cstr(&w));
+            height = atoi(apx_cstr(&h));
+            apx_str_free(&w);
+            apx_str_free(&h);
+        }
+        html_node* img = html_node_select_first(a, "img", NULL);  // thumbnail
+        if (img) {
+            const char* src = html_node_attr(img, "src");  // thumb url
+            if (src && util_starts_with(src, "http")) apx_str_assign_c(&thumb, src);
+            attr_of(&title, img, "alt");        // alt text is the title
+        }
+        if (thumb.len == 0) attr_of(&thumb, a, "data-src");  // lazy-load attr
+        if (title.len == 0) text_of(&title, a);  // last resort: anchor text
+        push_image(out, &title, &image, &thumb, &page, width, height);
+        apx_str_free(&title);                   // not moved when skipped
+        apx_str_free(&image);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+    }
+    free(as);
+}
+
+// builds a yahoo image search url; vm=r keeps the server-rendered layout
+static void yahoo_images_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://images.search.yahoo.com/search/images?p=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&vm=r&ei=UTF-8");
+    apx_str_free(&enc);
+}
+
+// parses yahoo image tiles from the vm=r layout: every li.tile holds an
+// image-tile anchor with data-origurl (image) and data-referenceurl (page),
+// a thumb img whose data-meta carries {"ow":W,"oh":H}, plus tile-title and
+// tile-domain texts
+static void yahoo_images_parse(const html_document* doc, const http_response* resp,
+                               const char* base, engines_outcome* out) {
+    (void)resp;
+    (void)base;                                 // tile data urls are absolute
+    html_node** lis = NULL;
+    size_t lis_n = 0;
+    html_node_select(&doc->root, "li", "tile", &lis, &lis_n);  // image tiles
+    for (size_t i = 0; i < lis_n && out->images_n < K_IMAGE_CAP; i++) {
+        html_node* li = lis[i];
+        html_node* a = html_node_select_first(li, "a", NULL);  // tile anchor
+        if (!a) continue;                        // tile without a link
+        apx_str image = {0}, page = {0}, thumb = {0}, title = {0};
+        const char* orig = html_node_attr(a, "data-origurl");   // full image
+        const char* ref = html_node_attr(a, "data-referenceurl");  // page
+        if (orig && util_starts_with(orig, "http")) apx_str_assign_c(&image, orig);
+        if (ref && util_starts_with(ref, "http")) apx_str_assign_c(&page, ref);
+        int width = 0, height = 0;
+        html_node* img = html_node_select_first(a, "img", NULL);  // thumbnail
+        if (img) {
+            const char* src = html_node_attr(img, "src");  // thumb url
+            if (src && util_starts_with(src, "http")) apx_str_assign_c(&thumb, src);
+            const char* meta = html_node_attr(img, "data-meta");  // {"ow":W,"oh":H}
+            if (meta && meta[0]) {
+                json_value* v = json_parse(meta, 16);
+                width = json_as_int(json_get(v, "ow"), 0);   // original width
+                height = json_as_int(json_get(v, "oh"), 0);  // original height
+                json_value_free(v);
+            }
+            attr_of(&title, img, "alt");         // alt text first
+        }
+        if (title.len == 0) {                    // tile-title paragraph next
+            html_node* t = html_node_select_first(a, "p", "tile-title");
+            text_of(&title, t);
+        }
+        if (title.len == 0) {                    // then the domain paragraph
+            html_node* d = html_node_select_first(a, "p", "tile-domain");
+            text_of(&title, d);
+        }
+        push_image(out, &title, &image, &thumb, &page, width, height);
+        apx_str_free(&title);                    // not moved when skipped
+        apx_str_free(&image);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+    }
+    free(lis);
+}
+
+// parses brave images out of the sveltekit payload the images serp embeds:
+// response:{type:"images",...,results:[{title,url,thumbnail:{src},
+// properties:{url,width,height},...}]}. keys are unquoted js identifiers, so
+// the payload is marker-scanned instead of json-parsed; item windows run
+// from one {title:" to the next
+static void brave_images_parse_body(const char* body, engines_outcome* out) {
+    const char* bend = body + strlen(body);      // end of the payload text
+    const char* images = strstr(body, "type:\"images\"");  // images response
+    if (!images) return;                         // payload has no image data
+    const char* results = strstr(images, "results:[");    // results array
+    if (!results || results >= bend) return;
+    const char* item = strstr(results, "{title:\"");       // first item start
+    while (item && out->images_n < K_IMAGE_CAP) {
+        const char* next = strstr(item + 1, "{title:\"");  // next item window
+        const char* to = next ? next : (item + 131072 < bend ? item + 131072 : bend);
+        apx_str title = {0}, image = {0}, thumb = {0}, page = {0};
+        const char* props = strstr(item, "properties:{");  // full image lives here
+        if (props && props < to) {
+            window_str(&image, props, to, "url");  // properties.url: full image
+            int width = 0, height = 0;
+            if (window_int(&width, props, to, "width"))   // properties.width
+                window_int(&height, props, to, "height");  // properties.height
+            const char* thumb_at = strstr(item, "thumbnail:{");  // thumb block
+            if (thumb_at && thumb_at < props)
+                window_str(&thumb, thumb_at, props, "src");  // thumbnail.src
+            if (props > item + 8) window_str(&page, item, props, "url");  // page
+            window_str(&title, item, to, "title");  // item title
+            push_image(out, &title, &image, &thumb, &page, width, height);
+        }
+        apx_str_free(&title);                    // not moved when skipped
+        apx_str_free(&image);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        item = next;                             // continue with the next item
+    }
+}
+
+// brave image flow: the images serp embeds everything in the boot payload
+static void brave_images(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_IMAGES;                  // outcome carries image results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://search.brave.com/images?q=");
+    apx_str_append_str(&url, &enc);
+    apx_str_append_c(&url, "&source=web");
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.body.len) {
+        brave_images_parse_body(apx_cstr(&r.body), out);  // payload marker scan
+    }
+    finish_image_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
+// parses the duckduckgo i.js json: results[] with title, image, thumbnail,
+// url (source page), width and height
+static void ddg_images_parse_json(const char* body, engines_outcome* out) {
+    json_value* v = json_parse(body, 64);
+    if (!v) {                                    // body is not json at all
+        apx_str_assign_c(&out->error, "json parse failed");
+        return;
+    }
+    const json_value* results = json_get(v, "results");
+    for (size_t i = 0; json_is_array(results) && i < json_size(results) &&
+                       out->images_n < K_IMAGE_CAP; i++) {
+        const json_value* item = json_at(results, i);
+        const char* image = json_as_string(json_get(item, "image"));     // full
+        const char* thumb = json_as_string(json_get(item, "thumbnail"));  // grid
+        const char* page = json_as_string(json_get(item, "url"));        // source
+        const char* title = json_as_string(json_get(item, "title"));
+        apx_str t = {0}, im = {0}, th = {0}, pg = {0};
+        if (util_starts_with(image, "http")) {  // need a media url
+            apx_str_assign_c(&t, title);
+            apx_str_assign_c(&im, image);
+            if (util_starts_with(thumb, "http")) apx_str_assign_c(&th, thumb);
+            if (util_starts_with(page, "http")) apx_str_assign_c(&pg, page);
+            int w = json_as_int(json_get(item, "width"), 0);
+            int h = json_as_int(json_get(item, "height"), 0);
+            push_image(out, &t, &im, &th, &pg, w, h);
+        }
+        apx_str_free(&t);                        // not moved when skipped
+        apx_str_free(&im);
+        apx_str_free(&th);
+        apx_str_free(&pg);
+    }
+    json_value_free(v);
+}
+
+// extracts the duckduckgo vqd token from a serp body; the token shows up in
+// three encodings across deployments: vqd="..", vqd=..&, vqd='..'
+static void ddg_vqd_token(apx_str* out, const char* body) {
+    const char* hit = strstr(body, "vqd=\"");     // json-ish quoted form
+    if (hit) {
+        const char* v = hit + 5;
+        const char* e = scan_literal(v);
+        if (e && e > v) {
+            decode_literal(out, v, (size_t)(e - v));
+            return;                             // found: stop here
+        }
+    }
+    hit = strstr(body, "vqd=");                  // query fragment form
+    if (hit) {
+        const char* v = hit + 4;
+        const char* e = v;
+        while (*e && *e != '&' && *e != '"' && *e != '\'' && *e != '<' &&
+               *e != '>' && e - v < 256)
+            e++;                                 // token chars only
+        if (e > v) {
+            apx_str_clear(out);
+            apx_str_assign(out, v, (size_t)(e - v));
+            return;
+        }
+    }
+    hit = strstr(body, "vqd='");                  // single quoted form
+    if (hit) {
+        const char* v = hit + 5;
+        const char* e = v;
+        while (*e && *e != '\'' && *e != '<' && e - v < 256) e++;
+        if (e > v) {
+            apx_str_clear(out);
+            apx_str_assign(out, v, (size_t)(e - v));
+            return;
+        }
+    }
+}
+
+// duckduckgo image flow: fetch the serp for the vqd token, then the i.js
+// endpoint answers a clean json list. both hops reuse one identity
+static void ddg_images(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_IMAGES;                  // outcome carries image results
+
+    apx_str enc = {0}, vqd = {0};
+    q_encode(&enc, query);
+
+    // hop one: the serp embeds the vqd token the api requires
+    apx_str url = {0};
+    apx_str_assign_c(&url, "https://duckduckgo.com/?q=");
+    apx_str_append_str(&url, &enc);
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        ddg_vqd_token(&vqd, apx_cstr(&r.body));  // extract the api token
+    }
+    http_response_free(&r);
+
+    // hop two: the i.js endpoint returns the image json
+    if (vqd.len) {
+        apx_str_clear(&url);
+        apx_str_assign_c(&url, "https://duckduckgo.com/i.js?l=wt-wt&o=json&q=");
+        apx_str_append_str(&url, &enc);
+        apx_str_append_c(&url, "&vqd=");
+        apx_str venc = {0};
+        util_percent_encode(&venc, apx_cstr(&vqd), vqd.len, false);
+        apx_str_append_str(&url, &venc);
+        apx_str_append_c(&url, "&p=1&ct=AT");
+        apx_str_free(&venc);
+        persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+        fill_info(out, &r);                     // keep latest diagnostics
+        if (r.error.len) {
+            apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+            out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+        } else if (r.body.len) {
+            ddg_images_parse_json(apx_cstr(&r.body), out);  // extract images
+        }
+        finish_image_outcome(out, &r);
+        http_response_free(&r);
+    } else if (out->error.len == 0) {
+        apx_str_assign_c(&out->error, "vqd token not found");
+        finish_image_outcome(out, NULL);
+    } else {
+        finish_image_outcome(out, NULL);         // keep the bootstrap error
+    }
+
+    apx_str_free(&enc);
+    apx_str_free(&url);
+    apx_str_free(&vqd);
+    identity_persona_free(&persona);
+}
+
+// parses the startpage images payload: the serp embeds its data as a
+// React.createElement(UIStartpage.AppSerpImages, {...}) props document; the
+// props json is located by marker, brace-matched, then properly json-parsed.
+// image items carry title, rawImageUrl, altClickUrl (page), thumbnailUrl and
+// width/height
+static void startpage_images_parse_body(const char* body, engines_outcome* out) {
+    static const char kMarker[] = "React.createElement(UIStartpage.AppSerpImages, {";
+    const char* hit = strstr(body, kMarker);     // locate the props document
+    if (!hit) return;                           // not an images serp
+    const char* open = hit + sizeof kMarker - 2;  // points at the '{'
+    if (*open != '{') return;                    // malformed marker
+    int depth = 0;                               // brace-match the props object
+    const char* p = open;
+    const char* close = NULL;
+    while (*p) {
+        if (*p == '"') {                         // skip whole string literals
+            const char* e = scan_literal(p + 1);
+            if (!e) return;                      // unterminated: give up
+            p = e;
+        } else if (*p == '{') {
+            depth++;
+        } else if (*p == '}') {
+            depth--;
+            if (depth == 0) {                    // props object ends here
+                close = p;
+                break;
+            }
+        }
+        p++;
+    }
+    if (!close) return;                         // braces never balanced
+    apx_str json = {0};
+    apx_str_assign(&json, open, (size_t)(close - open) + 1);  // keep the braces
+    json_value* v = json_parse(apx_cstr(&json), 64);
+    apx_str_free(&json);
+    if (!v) return;                              // props were not valid json
+
+    // walk render.presenter.regions.mainline -> blocks with image results
+    const json_value* render = json_get(v, "render");
+    const json_value* presenter = json_get(render, "presenter");
+    const json_value* regions = json_get(presenter, "regions");
+    const json_value* mainline = json_get(regions, "mainline");
+    for (size_t b = 0; json_is_array(mainline) && b < json_size(mainline); b++) {
+        const json_value* block = json_at(mainline, b);
+        const json_value* dtype = json_get(block, "display_type");
+        if (!json_is_string(dtype) || !util_contains(json_as_string(dtype), "images"))
+            continue;                            // keep only image blocks
+        const json_value* results = json_get(block, "results");
+        for (size_t i = 0; json_is_array(results) && i < json_size(results) &&
+                           out->images_n < K_IMAGE_CAP; i++) {
+            const json_value* item = json_at(results, i);
+            const char* raw = json_as_string(json_get(item, "rawImageUrl"));
+            const char* alt = json_as_string(json_get(item, "altClickUrl"));
+            const char* thumb = json_as_string(json_get(item, "thumbnailUrl"));
+            const char* title = json_as_string(json_get(item, "title"));
+            apx_str t = {0}, im = {0}, th = {0}, pg = {0};
+            if (util_starts_with(raw, "http")) {  // need a media url
+                apx_str_assign_c(&t, title);
+                apx_str_assign_c(&im, raw);
+                if (util_starts_with(alt, "http")) apx_str_assign_c(&pg, alt);
+                if (thumb[0] == '/') {            // thumbnailUrl is site-relative
+                    apx_str_assign_c(&th, "https://www.startpage.com");
+                    apx_str_append_c(&th, thumb);
+                }
+                int w = json_as_int(json_get(item, "width"), 0);
+                int h = json_as_int(json_get(item, "height"), 0);
+                push_image(out, &t, &im, &th, &pg, w, h);
+            }
+            apx_str_free(&t);                    // not moved when skipped
+            apx_str_free(&im);
+            apx_str_free(&th);
+            apx_str_free(&pg);
+        }
+    }
+    json_value_free(v);
+}
+
+// startpage image flow: same serp fetch as the web flow, cat=images
+static void startpage_images(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_IMAGES;                  // outcome carries image results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://www.startpage.com/sp/search?query=");
+    apx_str_append_str(&url, &enc);
+    apx_str_append_c(&url, "&cat=images&language=english");
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        startpage_images_parse_body(apx_cstr(&r.body), out);  // props json scan
+    }
+    finish_image_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
+// builds a qwant images api url; images answer with a plain items array
+static void qwant_images_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://api.qwant.com/v3/search/images?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&count=30&locale=en_US&offset=0&device=desktop&safesearch=1&displayed=true");
+    apx_str_free(&enc);
+}
+
+// builds a lilo images api url; lilo proxies the qwant v3 api from its origin
+static void lilo_images_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://search.lilo.org/v3/search/images?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&count=30&locale=en_US&offset=0&device=desktop&safesearch=1&displayed=true");
+    apx_str_free(&enc);
+}
+
+// parses a qwant/lilo v3 images json: data.result.items is a plain array of
+// {title, url (page), media (image), thumbnail, width, height, desc}
+static void qwantish_images_parse_json(engines_outcome* out, const char* body) {
+    json_value* v = json_parse(body, 64);
+    if (!v) {                                    // body is not json at all
+        apx_str_assign_c(&out->error, "json parse failed");
+        return;
+    }
+    const json_value* data = json_get(v, "data");
+    const json_value* status = json_get(v, "status");
+    if (status && json_is_string(status) && strcmp(json_as_string(status), "error") == 0) {
+        // api walls answer 200/403 with a status:error envelope
+        const json_value* code = data ? json_get(data, "error_code") : NULL;
+        char buf[64];
+        snprintf(buf, sizeof buf, "blocked (error_code %d)", code ? json_as_int(code, 0) : 0);
+        apx_str_assign_c(&out->error, buf);
+        out->blocked = true;
+        json_value_free(v);
+        return;
+    }
+    const json_value* items = data ? json_get(json_get(data, "result"), "items") : NULL;
+    for (size_t i = 0; json_is_array(items) && i < json_size(items) &&
+                       out->images_n < K_IMAGE_CAP; i++) {
+        const json_value* item = json_at(items, i);
+        const char* media = json_as_string(json_get(item, "media"));       // full
+        const char* thumb = json_as_string(json_get(item, "thumbnail"));    // grid
+        const char* page = json_as_string(json_get(item, "url"));          // source
+        const char* title = json_as_string(json_get(item, "title"));
+        apx_str t = {0}, im = {0}, th = {0}, pg = {0};
+        if (util_starts_with(media, "http")) {  // need a media url
+            apx_str_assign_c(&t, title);
+            apx_str_assign_c(&im, media);
+            if (util_starts_with(thumb, "http")) apx_str_assign_c(&th, thumb);
+            if (util_starts_with(page, "http")) apx_str_assign_c(&pg, page);
+            int w = json_as_int(json_get(item, "width"), 0);
+            int h = json_as_int(json_get(item, "height"), 0);
+            push_image(out, &t, &im, &th, &pg, w, h);
+        }
+        apx_str_free(&t);                        // not moved when skipped
+        apx_str_free(&im);
+        apx_str_free(&th);
+        apx_str_free(&pg);
+    }
+    json_value_free(v);
+}
+
+// shared custom flow for the qwant/lilo image api engines
+static void qwantish_images_run(engines_outcome* out, const char* query, int timeout_ms,
+                               const char* engine_id, void (*url_for)(apx_str*, const char*)) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+
+    apx_str url = {0};
+    url_for(&url, query);                        // engine-specific api url
+    http_request req;
+    http_request_init(&req);
+    apx_str_assign(&req.url, apx_cstr(&url), url.len);
+    req.timeout_ms = ddg_left(start, timeout_ms);  // remaining budget
+    req.persona = (identity_persona*)malloc(sizeof(identity_persona));
+    if (!req.persona) apx_oom();                  // abort on OOM
+    identity_persona_init(req.persona);
+    identity_persona_copy(req.persona, &persona);  // reuse the same identity
+    // the browser fetches the api with xhr headers against its own origin
+    apx_str origin = {0};
+    apx_str_assign_c(&origin, strcmp(engine_id, "lilo") == 0 ? "https://search.lilo.org"
+                                                             : "https://www.qwant.com");
+    apx_kv_map_set(&req.headers, "Accept", "application/json, text/plain, */*",
+                   strlen("application/json, text/plain, */*"));
+    apx_kv_map_set(&req.headers, "Origin", apx_cstr(&origin), origin.len);
+    apx_str referer = {0};
+    apx_str_assign(&referer, apx_cstr(&origin), origin.len);
+    apx_str_append_ch(&referer, '/');            // referer is origin plus slash
+    apx_kv_map_set(&req.headers, "Referer", apx_cstr(&referer), referer.len);
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Dest", "empty", strlen("empty"));
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Mode", "cors", strlen("cors"));
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Site",
+                   strcmp(engine_id, "lilo") == 0 ? "same-origin" : "same-site",
+                   strcmp(engine_id, "lilo") == 0 ? strlen("same-origin") : strlen("same-site"));
+
+    http_response r;
+    http_response_init(&r);
+    http_fetch(&r, &req);
+
+    engines_outcome_init(out);
+    out->kind = ENGINES_IMAGES;                  // outcome carries image results
+    fill_info(out, &r);                          // record diagnostics
+    if (r.error.len) {                           // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");  // classify timeouts
+    } else if (r.body.len) {
+        qwantish_images_parse_json(out, apx_cstr(&r.body));  // extract the images
+    }
+    finish_image_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    http_request_free(&req);
+    apx_str_free(&url);
+    apx_str_free(&origin);
+    apx_str_free(&referer);
+    identity_persona_free(&persona);
+}
+
+// qwant image flow: one call against the v3 images json api
+static void qwant_images(engines_outcome* out, const char* query, int timeout_ms) {
+    qwantish_images_run(out, query, timeout_ms, "qwant", qwant_images_url);
+}
+
+// lilo image flow: same images api, proxied through the lilo origin
+static void lilo_images(engines_outcome* out, const char* query, int timeout_ms) {
+    qwantish_images_run(out, query, timeout_ms, "lilo", lilo_images_url);
+}
+
+// scans a body for yandex image batches: every "origUrl":" occurrence carries
+// the full image; "thumb", "alt" and dimension fields live within a small
+// window around it, because the batches mix html fragments into the json
+static void yandex_images_parse_body(engines_outcome* out, const char* body) {
+    const char* bend = body + strlen(body);      // end of the batch text
+    const char* b = body;
+    while (out->images_n < K_IMAGE_CAP) {
+        const char* orig_at = strstr(b, "\"origUrl\":\"");  // next image item
+        if (!orig_at) break;                     // no more items
+        const char* v = orig_at + 11;            // value just past the marker
+        const char* end = scan_literal(v);
+        if (!end) break;                         // unterminated: stop scanning
+        apx_str image = {0};
+        decode_literal(&image, v, (size_t)(end - v));  // full-size image url
+        if (util_starts_with(apx_cstr(&image), "http")) {
+            // window: 2000 bytes before and after, clamped to the body
+            const char* w_from = orig_at - 2000 > body ? orig_at - 2000 : body;
+            const char* w_to = end + 2000 < bend ? end + 2000 : bend;
+            apx_str thumb = {0}, page = {0}, title = {0};
+            // the nearest "thumb":" inside the window is this item's thumb
+            const char* th = w_from;
+            const char* last_thumb = NULL;
+            while ((th = strstr(th, "\"thumb\":\"")) && th < w_to) {
+                last_thumb = th;                 // remember the closest one
+                th += 9;
+            }
+            if (last_thumb) {                    // string form: "thumb":"url"
+                const char* tv = last_thumb + 9;
+                const char* te = scan_literal(tv);
+                if (te) decode_literal(&thumb, tv, (size_t)(te - tv));
+            } else {                            // object form: "thumb":{"url":...}
+                const char* to = strstr(w_from, "\"thumb\":{");
+                if (to && to < w_to) window_str(&thumb, to, w_to, "url");
+            }
+            window_str(&title, orig_at, w_to, "alt");       // alt after orig
+            if (title.len == 0) window_str(&title, w_from, orig_at, "alt");
+            // hosting page: some builds expose docUrl or sourceUrl nearby
+            if (!window_str(&page, orig_at, w_to, "docUrl"))
+                window_str(&page, w_from, orig_at, "docUrl");
+            if (page.len == 0) window_str(&page, w_from, end, "sourceUrl");
+            int width = 0, height = 0;
+            if (!window_int(&width, orig_at, w_to, "width"))
+                window_int(&width, w_from, orig_at, "width");
+            if (!window_int(&height, orig_at, w_to, "height"))
+                window_int(&height, w_from, orig_at, "height");
+            push_image(out, &title, &image, &thumb, &page, width, height);
+            apx_str_free(&title);                // not moved when skipped
+            apx_str_free(&image);
+            apx_str_free(&thumb);
+            apx_str_free(&page);
+        } else {
+            apx_str_free(&image);
+        }
+        b = end;                                 // continue past this item
+    }
+}
+
+// extracts the tmpl_version deployment id yandex embeds in the images serp;
+// it appears as a json key, a url fragment or a raw release tag
+static bool yandex_tmpl_version(apx_str* out, const char* body) {
+    const char* hit = strstr(body, "\"tmpl_version\":\"");  // json key form
+    if (hit) {
+        const char* v = hit + 16;
+        const char* e = scan_literal(v);
+        if (e && e > v) {
+            decode_literal(out, v, (size_t)(e - v));
+            return true;                        // found the deployment id
+        }
+    }
+    hit = strstr(body, "tmpl_version=");         // url fragment form
+    if (hit) {
+        const char* v = hit + 13;
+        const char* e = v;
+        while (*e && *e != '&' && *e != '"' && *e != '\'' && *e != '<' &&
+               *e != '>' && e - v < 128)
+            e++;
+        if (e > v) {
+            apx_str_clear(out);
+            util_percent_decode(out, v, (size_t)(e - v), false);
+            return true;
+        }
+    }
+    hit = strstr(body, "releases-frontend-images-v");  // raw release tag form
+    if (hit) {
+        const char* v = hit;
+        const char* e = v;
+        while (*e && ((*e >= 'a' && *e <= 'z') || (*e >= 'A' && *e <= 'Z') ||
+                      (*e >= '0' && *e <= '9') || *e == '-' || *e == '_' || *e == '.'))
+            e++;                                 // release tag charset
+        if (e > v + 10) {
+            apx_str_clear(out);
+            apx_str_assign(out, v, (size_t)(e - v));
+            return true;
+        }
+    }
+    return false;                                // deployment id not found
+}
+
+// yandex image flow: bootstrap the serp for tmpl_version (and serpid), then
+// the json batch endpoint answers image data; the serp body itself is the
+// fallback when the endpoint refuses to answer
+static void yandex_images(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_IMAGES;                  // outcome carries image results
+
+    apx_str enc = {0}, tmpl = {0}, serpid = {0};
+    q_encode(&enc, query);
+
+    // hop one: the serp embeds the deployment id the batch endpoint needs
+    apx_str url = {0};
+    apx_str_assign_c(&url, "https://yandex.com/images/search?text=");
+    apx_str_append_str(&url, &enc);
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        const char* b = apx_cstr(&r.body);
+        yandex_tmpl_version(&tmpl, b);           // deployment id, required
+        const char* hit = strstr(b, "\"serpid\":\"");  // session id, optional
+        if (hit) {
+            const char* v = hit + 10;
+            const char* e = scan_literal(v);
+            if (e && e > v) decode_literal(&serpid, v, (size_t)(e - v));
+        }
+        yandex_images_parse_body(out, b);         // serp may already have items
+    }
+    http_response_free(&r);
+
+    // hop two: the json batch endpoint with the bootstrapped identifiers
+    if (tmpl.len && out->images_n < K_IMAGE_CAP) {
+        apx_str_clear(&url);
+        apx_str_assign_c(&url, "https://yandex.com/images/search?format=json&request=");
+        apx_str req = {0};
+        apx_str_append_c(&req, "{\"blocks\":[{\"block\":\"extra-content\",\"params\":{},"
+                                "\"version\":2},{\"block\":{\"block\":"
+                                "\"i-react-ajax-adapter:ajax\"},\"params\":{\"type\":"
+                                "\"ImagesApp\",\"ajaxKey\":\"serpList/fetch\"},\"version\":2}]}");
+        apx_str renc = {0};
+        util_percent_encode(&renc, apx_cstr(&req), req.len, true);  // full encoding
+        apx_str_append_str(&url, &renc);
+        apx_str_append_c(&url, "&text=");
+        apx_str_append_str(&url, &enc);
+        apx_str_append_c(&url, "&p=0&serpListType=horizontal&tmpl_version=");
+        apx_str tenc = {0};
+        util_percent_encode(&tenc, apx_cstr(&tmpl), tmpl.len, true);
+        apx_str_append_str(&url, &tenc);
+        if (serpid.len) {
+            apx_str_append_c(&url, "&serpid=");
+            apx_str senc = {0};
+            util_percent_encode(&senc, apx_cstr(&serpid), serpid.len, true);
+            apx_str_append_str(&url, &senc);
+            apx_str_free(&senc);
+        }
+        apx_str_free(&req);
+        apx_str_free(&renc);
+        apx_str_free(&tenc);
+        persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+        fill_info(out, &r);                     // keep latest diagnostics
+        if (r.error.len) {
+            apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+            out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+        } else if (r.body.len) {
+            yandex_images_parse_body(out, apx_cstr(&r.body));  // batch scan
+        }
+        finish_image_outcome(out, &r);
+        http_response_free(&r);
+    } else {
+        if (out->images_n == 0 && out->error.len == 0 && tmpl.len == 0)
+            apx_str_assign_c(&out->error, "tmpl_version not found");
+        finish_image_outcome(out, NULL);         // classify the serp-only path
+    }
+
+    apx_str_free(&enc);
+    apx_str_free(&url);
+    apx_str_free(&tmpl);
+    apx_str_free(&serpid);
+    identity_persona_free(&persona);
+}
+
+// picks the first string field from a list of candidate keys; json objects
+// from different deployments name things differently
+static void json_first_string(apx_str* out, const json_value* obj, const char* const* keys,
+                              size_t n) {
+    for (size_t i = 0; i < n; i++) {             // try the keys in order
+        const json_value* f = json_get(obj, keys[i]);
+        if (json_is_string(f) && json_as_string(f)[0]) {
+            apx_str_clear(out);
+            apx_str_assign_c(out, json_as_string(f));
+            return;                             // first hit wins
+        }
+    }
+}
+
+// true when the field exists and holds an http url
+static bool json_http_field(const json_value* obj, const char* key) {
+    const json_value* f = json_get(obj, key);
+    return json_is_string(f) && util_starts_with(json_as_string(f), "http");
+}
+
+// recursive walker for next.js style data graphs: any object that carries an
+// unambiguous image key (media/imageUrl/mediaUrl/...) is emitted as an image
+// result. this adapts to ecosia renaming its internal keys between deploys
+static void ecosia_walk_json(engines_outcome* out, const json_value* v, int depth) {
+    if (!v || depth > 12 || out->images_n >= K_IMAGE_CAP) return;  // bounds
+    if (v->type == JSON_ARRAY) {                 // walk every array element
+        for (size_t i = 0; i < v->arr_n && out->images_n < K_IMAGE_CAP; i++)
+            ecosia_walk_json(out, v->arr[i], depth + 1);
+        return;
+    }
+    if (v->type != JSON_OBJECT) return;          // only objects can be items
+    static const char* const kImageKeys[] = {"imageUrl", "image_url", "mediaUrl",
+                                              "media_url", "media", "rawImageUrl"};
+    static const char* const kThumbKeys[] = {"thumbnailUrl", "thumbnail_url",
+                                             "thumbnail", "thumbUrl", "thumb_url"};
+    static const char* const kPageKeys[] = {"sourceUrl", "source_url", "webpageUrl",
+                                            "webpage_url", "pageUrl", "page_url",
+                                            "clickUrl", "url"};
+    static const char* const kTitleKeys[] = {"title", "alt"};
+    for (size_t k = 0; k < sizeof kImageKeys / sizeof kImageKeys[0]; k++) {
+        if (json_http_field(v, kImageKeys[k])) {  // an image item for sure
+            apx_str title = {0}, image = {0}, thumb = {0}, page = {0};
+            json_first_string(&image, v, kImageKeys,
+                              sizeof kImageKeys / sizeof kImageKeys[0]);
+            json_first_string(&thumb, v, kThumbKeys,
+                              sizeof kThumbKeys / sizeof kThumbKeys[0]);
+            json_first_string(&page, v, kPageKeys,
+                              sizeof kPageKeys / sizeof kPageKeys[0]);
+            json_first_string(&title, v, kTitleKeys,
+                              sizeof kTitleKeys / sizeof kTitleKeys[0]);
+            int w = json_as_int(json_get(v, "width"), 0);
+            int h = json_as_int(json_get(v, "height"), 0);
+            push_image(out, &title, &image, &thumb, &page, w, h);
+            apx_str_free(&title);                // not moved when skipped
+            apx_str_free(&image);
+            apx_str_free(&thumb);
+            apx_str_free(&page);
+            break;                              // object consumed: stop here
+        }
+    }
+    for (size_t i = 0; i < v->obj_n && out->images_n < K_IMAGE_CAP; i++)
+        ecosia_walk_json(out, v->obj[i].val, depth + 1);  // recurse into members
+}
+
+// parses ecosia images: the serp is a next.js page whose __NEXT_DATA__ script
+// carries the hydrated state; a raw marker pass is the fallback
+static void ecosia_images_parse(const html_document* doc, const char* body,
+                                engines_outcome* out) {
+    if (doc) {                                   // next state script walk
+        apx_str next = {0};
+        html_document_script_content_by_id(doc, "__NEXT_DATA__", &next);
+        if (next.len) {
+            json_value* v = json_parse(apx_cstr(&next), 64);
+            if (v) {
+                ecosia_walk_json(out, v, 0);     // walk the state graph
+                json_value_free(v);
+            }
+        }
+        apx_str_free(&next);
+    }
+    if (out->images_n > 0) return;               // next data carried results
+    const char* bend = body + strlen(body);      // end of the body text
+    const char* b = body;                        // fallback: raw marker scan
+    while (out->images_n < K_IMAGE_CAP) {
+        const char* hit = strstr(b, "\"thumbnailUrl\":\"");  // thumb marker
+        if (!hit) break;                         // no more items
+        const char* tv = hit + 16;
+        const char* te = scan_literal(tv);
+        if (!te) break;                          // unterminated: stop scanning
+        apx_str thumb = {0}, image = {0}, page = {0}, title = {0};
+        decode_literal(&thumb, tv, (size_t)(te - tv));
+        // sibling keys sit in a window around the thumbnail
+        const char* w_from = hit - 700 > body ? hit - 700 : body;
+        const char* w_to = te + 700 < bend ? te + 700 : bend;
+        window_str(&image, w_from, w_to, "imageUrl");
+        if (image.len == 0) window_str(&image, w_from, w_to, "mediaUrl");
+        if (image.len == 0) window_str(&image, w_from, w_to, "media");
+        window_str(&page, w_from, w_to, "sourceUrl");
+        window_str(&title, w_from, w_to, "title");
+        int w = 0, h = 0;
+        window_int(&w, w_from, w_to, "width");
+        window_int(&h, w_from, w_to, "height");
+        push_image(out, &title, &image, &thumb, &page, w, h);
+        apx_str_free(&title);                    // not moved when skipped
+        apx_str_free(&image);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        b = te;                                  // continue past this marker
+    }
+}
+
+// ecosia image flow: the /images serp carries next.js data or raw markers
+static void ecosia_images(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_IMAGES;                  // outcome carries image results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://www.ecosia.org/images?q=");
+    apx_str_append_str(&url, &enc);
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        html_document doc;
+        html_document_init(&doc);
+        if (html_document_parse(&doc, apx_cstr(&r.body), r.body.len))
+            ecosia_images_parse(&doc, apx_cstr(&r.body), out);  // next data walk
+        else
+            ecosia_images_parse(NULL, apx_cstr(&r.body), out);  // marker fallback
+        html_document_free(&doc);
+    }
+    finish_image_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
 // engine table: id, url builder, html parser, custom runner
 static const engines_scraper kScrapers[] = {
     {"duckduckgo", NULL, NULL, ddg_web},           // custom flow only
@@ -2063,6 +3265,31 @@ static const engines_scraper kScrapers[] = {
     {"yep", NULL, NULL, yep_web},                  // json api flow + html fallback
 };
 
+// image engine table: same hook shape, ten engines with an image flow;
+// mojeek (thin image coverage) and yep (no image endpoint) are excluded
+static const engines_scraper kImageScrapers[] = {
+    {"duckduckgo", NULL, NULL, ddg_images},          // vqd token + i.js json
+    {"brave", NULL, NULL, brave_images},             // svelte payload markers
+    {"startpage", NULL, NULL, startpage_images},     // serp props json
+    {"qwant", NULL, NULL, qwant_images},             // v3 images json api
+    {"ecosia", NULL, NULL, ecosia_images},           // next data graph walk
+    {"lilo", NULL, NULL, lilo_images},               // lilo-proxied qwant api
+    {"google", google_images_url, google_images_parse, NULL},  // imgres anchors
+    {"bing", bing_images_url, bing_images_parse, NULL},        // iusc tiles
+    {"yandex", NULL, NULL, yandex_images},          // bootstrap + json batches
+    {"yahoo", yahoo_images_url, yahoo_images_parse, NULL},     // vm=r tiles
+};
+
+// finds the scraper table entry for an engine id by search kind
+static const engines_scraper* find_scraper(const char* engine_id, engines_kind kind) {
+    const engines_scraper* table = kind == ENGINES_IMAGES ? kImageScrapers : kScrapers;
+    size_t n = kind == ENGINES_IMAGES ? sizeof kImageScrapers / sizeof kImageScrapers[0]
+                                      : sizeof kScrapers / sizeof kScrapers[0];
+    for (size_t i = 0; i < n; i++)              // scan the matching table
+        if (strcmp(engine_id, table[i].id) == 0) return &table[i];
+    return NULL;                                // unknown id for this kind
+}
+
 // returns the id list of all engines and sets *n to its length
 const char* const* engines_ids(size_t* n) {
     static const char* ids[sizeof kScrapers / sizeof kScrapers[0]];  // stable id array
@@ -2073,6 +3300,24 @@ const char* const* engines_ids(size_t* n) {
     }
     *n = sizeof kScrapers / sizeof kScrapers[0];   // report the count
     return ids;
+}
+
+// returns the id list of engines with an image flow and sets *n to its length
+const char* const* engines_image_ids(size_t* n) {
+    static const char* ids[sizeof kImageScrapers / sizeof kImageScrapers[0]];  // stable array
+    static bool ready = false;                    // built-once flag
+    if (!ready) {                                 // fill the ids on first call
+        for (size_t i = 0; i < sizeof kImageScrapers / sizeof kImageScrapers[0]; i++)
+            ids[i] = kImageScrapers[i].id;
+        ready = true;
+    }
+    *n = sizeof kImageScrapers / sizeof kImageScrapers[0];  // report the count
+    return ids;
+}
+
+// true when the engine id has an image flow implemented
+bool engines_supports_images(const char* engine_id) {
+    return find_scraper(engine_id, ENGINES_IMAGES) != NULL;  // table hit check
 }
 
 // optionally writes a response body to APEX_DUMP_DIR for debugging
@@ -2094,16 +3339,12 @@ static void dump_response(const char* engine, const char* tag, const http_respon
 }
 
 // runs one engine end to end, filling out with results or an error
-void engines_search(engines_outcome* out, const char* engine_id, const char* query,
-                    int timeout_ms) {
+void engines_search(engines_outcome* out, const char* engine_id, engines_kind kind,
+                    const char* query, int timeout_ms) {
     engines_outcome_init(out);
+    out->kind = kind;                             // outcome reports the kind
 
-    const engines_scraper* sc = NULL;
-    for (size_t i = 0; i < sizeof kScrapers / sizeof kScrapers[0]; i++)  // find the engine
-        if (strcmp(engine_id, kScrapers[i].id) == 0) {
-            sc = &kScrapers[i];
-            break;
-        }
+    const engines_scraper* sc = find_scraper(engine_id, kind);  // table by kind
     if (!sc) {                                  // unknown engine id
         apx_str_assign_c(&out->error, "unknown engine: ");
         apx_str_append_c(&out->error, engine_id);
@@ -2147,7 +3388,8 @@ void engines_search(engines_outcome* out, const char* engine_id, const char* que
     const char* base = r.final_url.len ? apx_cstr(&r.final_url) : apx_cstr(&req.url);  // base url
     if (parsed) sc->parse(&doc, &r, base, out);   // engine-specific parse
 
-    if (parsed && out->web_n == 0) generic_web(&doc, base, engine_id, out);  // fallback parser
+    if (kind == ENGINES_WEB && parsed && out->web_n == 0)  // web-only fallback parser
+        generic_web(&doc, base, engine_id, out);
 
     if (engines_outcome_count(out) == 0 && bad_status == 0 && r.set_cookies.n > 0) {
         // some engines set consent cookies on the first hit: retry once with them
@@ -2166,7 +3408,8 @@ void engines_search(engines_outcome* out, const char* engine_id, const char* que
                 if (html_document_parse(&doc2, apx_cstr(&r2.body), r2.body.len)) {
                     const char* base2 = r2.final_url.len ? apx_cstr(&r2.final_url) : apx_cstr(&req.url);
                     sc->parse(&doc2, &r2, base2, out);  // engine-specific parse
-                    if (out->web_n == 0) generic_web(&doc2, base2, engine_id, out);  // fallback
+                    if (kind == ENGINES_WEB && out->web_n == 0)  // web-only fallback
+                        generic_web(&doc2, base2, engine_id, out);
                     fill_info(out, &r2);           // keep retry diagnostics
                 }
                 html_document_free(&doc2);
@@ -2214,18 +3457,69 @@ void engines_search(engines_outcome* out, const char* engine_id, const char* que
 }
 
 // parses a captured html body offline, without any network use
-void engines_parse_capture(engines_outcome* out, const char* engine_id, const char* body) {
+void engines_parse_capture(engines_outcome* out, const char* engine_id, engines_kind kind,
+                           const char* body) {
     engines_outcome_init(out);
-    const engines_scraper* sc = NULL;
-    for (size_t i = 0; i < sizeof kScrapers / sizeof kScrapers[0]; i++)  // find the engine
-        if (strcmp(engine_id, kScrapers[i].id) == 0) {
-            sc = &kScrapers[i];
-            break;
-        }
+    out->kind = kind;                             // capture reports the kind
+    const engines_scraper* sc = find_scraper(engine_id, kind);  // table by kind
     if (!sc) {                                  // unknown engine id
         apx_str_assign_c(&out->error, "unknown engine");
         return;
     }
+
+    // body-driven image captures never need the html dom: json payloads and
+    // embedded markers are scanned directly on the raw text. bing, google and
+    // yahoo parse from the dom like their web counterparts
+    if (kind == ENGINES_IMAGES) {
+        if (strcmp(engine_id, "bing") == 0 || strcmp(engine_id, "google") == 0 ||
+            strcmp(engine_id, "yahoo") == 0) {
+            html_document doc;                     // dom hook engines
+            html_document_init(&doc);
+            if (!html_document_parse(&doc, body, strlen(body))) {  // bail on bad html
+                apx_str_assign_c(&out->error, "html parse failed");
+                html_document_free(&doc);
+                return;
+            }
+            // map the engine id to its image site host for base resolution
+            const char* host = strcmp(engine_id, "yahoo") == 0 ? "images.search.yahoo.com"
+                               : strcmp(engine_id, "google") == 0 ? "www.google.com"
+                                                                  : "www.bing.com";
+            apx_str base = {0};
+            apx_str_assign_c(&base, "https://");    // synthesize a base url
+            apx_str_append_c(&base, host);
+            apx_str_append_ch(&base, '/');
+            http_response fake;                    // stand-in response for parse hooks
+            http_response_init(&fake);
+            fake.status = 200;
+            apx_str_assign_c(&fake.body, body);
+            sc->parse(&doc, &fake, apx_cstr(&base), out);
+            http_response_free(&fake);
+            apx_str_free(&base);
+            html_document_free(&doc);
+        } else if (strcmp(engine_id, "duckduckgo") == 0) {  // i.js api json capture
+            ddg_images_parse_json(body, out);
+        } else if (strcmp(engine_id, "qwant") == 0 || strcmp(engine_id, "lilo") == 0) {
+            qwantish_images_parse_json(out, body);  // v3 images json capture
+        } else if (strcmp(engine_id, "brave") == 0) {
+            brave_images_parse_body(body, out);     // svelte payload capture
+        } else if (strcmp(engine_id, "startpage") == 0) {
+            startpage_images_parse_body(body, out);  // props json capture
+        } else if (strcmp(engine_id, "yandex") == 0) {
+            yandex_images_parse_body(out, body);     // batch markers capture
+        } else if (strcmp(engine_id, "ecosia") == 0) {
+            html_document doc;                     // next data needs the dom
+            html_document_init(&doc);
+            if (html_document_parse(&doc, body, strlen(body)))
+                ecosia_images_parse(&doc, body, out);
+            else
+                ecosia_images_parse(NULL, body, out);  // marker fallback
+            html_document_free(&doc);
+        }
+        out->ok = engines_outcome_count(out) > 0;  // success when results exist
+        if (!out->ok && out->error.len == 0) apx_str_assign_c(&out->error, "no results parsed");
+        return;
+    }
+
     html_document doc;
     html_document_init(&doc);
     if (!html_document_parse(&doc, body, strlen(body))) {  // bail on bad html

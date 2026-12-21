@@ -19,7 +19,8 @@
 typedef struct search_runner_backend {
     void* userdata;  // opaque context passed to every callback
     void (*spawn_attempt)(void* ud, int attempt_id, const char* engine, int tier,
-                          const char* query, int budget_ms);  // start one engine attempt
+                          const char* query, int budget_ms,
+                          engines_kind kind);   // start one engine attempt
     void (*set_timer)(void* ud, int timer_id, int64_t delay_ms);  // arm the window timer
     void (*clear_timers)(void* ud);                               // drop every armed timer
     void (*emit_result)(void* ud, const char* json);              // deliver the final json
@@ -50,6 +51,7 @@ struct search_runner {
     runner_slot* slots;              // attempt records, grows on demand
     size_t slots_n, slots_cap;       // used and allocated slot counts
     apx_str query;                   // current query text
+    engines_kind kind;               // web or image search kind
     int tier_timeout_ms;             // window unit in milliseconds
     int max_cycles;                  // tier-cycle retries before giving up
     int limit;                       // max results serialized to json
@@ -75,8 +77,8 @@ void search_runner_init(search_runner* r, search_runner_backend* backend);
 void search_runner_free(search_runner* r);
 
 // begin a new search: resets state and fires tier 1 through the backend
-void search_runner_start(search_runner* r, const char* query, int tier_timeout_ms, int max_cycles,
-                         int limit, int64_t now_ms);
+void search_runner_start(search_runner* r, engines_kind kind, const char* query,
+                         int tier_timeout_ms, int max_cycles, int limit, int64_t now_ms);
 
 // deliver a finished attempt outcome from the backend
 void search_runner_on_attempt_done(search_runner* r, int attempt_id, const engines_outcome* out,

@@ -50,7 +50,10 @@ void search_runner_free(search_runner* r) {
 // that will advance the race if nothing wins in time
 static void launch_tier(search_runner* r, size_t tier, int64_t now_ms) {
     size_t n_tiers = 0;
-    const search_tier_info* table = search_tiers(&n_tiers);  // the tier table
+    // the image race fires the image tier table: engines without image
+    // flows (mojeek, yep) never appear there
+    const search_tier_info* table =
+        r->kind == ENGINES_IMAGES ? search_image_tiers(&n_tiers) : search_tiers(&n_tiers);
     size_t n_windows = 0;
     const int* windows = search_tier_windows(&n_windows);  // windows in units
 
@@ -82,7 +85,7 @@ static void launch_tier(search_runner* r, size_t tier, int64_t now_ms) {
         s.launched_ms = now_ms;      // for abandoned-attempt timing
         slot_push(r, &s);
         r->backend->spawn_attempt(r->backend->userdata, r->slots[r->slots_n - 1].id, engine,
-                                  (int)tier + 1, apx_cstr(&r->query), (int)budget);
+                                  (int)tier + 1, apx_cstr(&r->query), (int)budget, r->kind);
     }
 
     // window end: the cumulative tier windows since the cycle started
@@ -95,14 +98,15 @@ static void launch_tier(search_runner* r, size_t tier, int64_t now_ms) {
 }
 
 // begin a new search: drop old state, record settings and fire tier 1
-void search_runner_start(search_runner* r, const char* query, int tier_timeout_ms, int max_cycles,
-                         int limit, int64_t now_ms) {
+void search_runner_start(search_runner* r, engines_kind kind, const char* query, int tier_timeout_ms,
+                         int max_cycles, int limit, int64_t now_ms) {
     if (tier_timeout_ms <= 0) tier_timeout_ms = 1000;  // sane default unit
     if (max_cycles < 1) max_cycles = 1;                // at least one pass
 
     r->backend->clear_timers(r->backend->userdata);  // drop stale timers
     r->timer_armed = false;
     apx_str_assign_c(&r->query, query);
+    r->kind = kind;                                // web or images race
     r->tier_timeout_ms = tier_timeout_ms;
     r->max_cycles = max_cycles;
     r->limit = limit;
@@ -187,16 +191,25 @@ static void finalize(search_runner* r, runner_slot* winner, int64_t now_ms) {
     search_result res;
     search_result_init(&res);
     res.ok = true;  // the race produced results
+    res.kind = r->kind;  // the result reports its kind
     apx_str_assign(&res.engine, apx_cstr(&winner->att.engine), winner->att.engine.len);
     res.tier = winner->att.tier;
-    // steal the winner's result array wholesale and zero the slot so the
-    // runner's later cleanup will not free it a second time
+    // steal the winner's result arrays wholesale and zero the slot so the
+    // runner's later cleanup will not free them a second time
     res.web = winner->out.web;
     res.web_n = winner->out.web_n;
     res.web_cap = winner->out.web_cap;
     winner->out.web = NULL;  // ownership moved to the result
     winner->out.web_n = winner->out.web_cap = 0;
-    search_dedupe_web(&res.web, &res.web_n);  // drop duplicate urls
+    res.images = winner->out.images;
+    res.images_n = winner->out.images_n;
+    res.images_cap = winner->out.images_cap;
+    winner->out.images = NULL;  // ownership moved to the result
+    winner->out.images_n = winner->out.images_cap = 0;
+    if (r->kind == ENGINES_IMAGES)
+        search_dedupe_images(&res.images, &res.images_n);  // dedupe media urls
+    else
+        search_dedupe_web(&res.web, &res.web_n);  // drop duplicate urls
     res.total_elapsed_ms = now_ms - r->start_ms;
     harvest(r, &res, now_ms);  // record every attempt of the race
     finish(r);
@@ -231,7 +244,10 @@ static void check_advance(search_runner* r, int64_t now_ms) {
     if (r->phase != RUNNER_RUNNING) return;  // race already over
 
     size_t n_tiers = 0;
-    search_tiers(&n_tiers);
+    if (r->kind == ENGINES_IMAGES)
+        search_image_tiers(&n_tiers);  // image tier table
+    else
+        search_tiers(&n_tiers);         // web tier table
     bool last_tier = r->tier + 1 == n_tiers;  // no fallback past tier 3
     if (last_tier && none_in_flight(r, r->cycle_begin)) {
         r->tier++;  // everything answered, nothing won: move on

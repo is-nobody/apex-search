@@ -20,6 +20,7 @@ static const char* const kUsage =
     "\n"
     "Usage:\n"
     "  apex QUERY [options]              search the web\n"
+    "  apex QUERY --images               search images instead of the web\n"
     "  apex --selftest                    run known-answer tests\n"
     "\n"
     "Options:\n"
@@ -31,8 +32,11 @@ static const char* const kUsage =
     "  -e, --engine ID                   query exactly one engine (brave, duckduckgo,\n"
     "                                    startpage, mojeek, ecosia, yahoo, google, bing,\n"
     "                                    qwant, lilo, yandex, yep)\n"
+    "  -i, --images                       search images (engines without an image\n"
+    "                                    flow are skipped; mojeek and yep never run)\n"
     "  -v, --verbose                     show the tier fallback trace\n"
-    "  -n, --limit N                     print at most N results (default: 20)\n"
+    "  -n, --limit N                     print at most N results (default: 20;\n"
+    "                                    images cap at 25 per engine)\n"
     "  -h, --help                        this help\n"
     "\n"
     "Privacy posture (both CLI and WASM builds):\n"
@@ -58,7 +62,7 @@ static const char* const kUsage =
 // run one search and print it in the requested format; engine_filter, when
 // non-empty, bypasses the tier race and queries that single engine directly
 static int cmd_search(const char* query, const char* engine_filter, bool json_out, bool verbose,
-                      int tier_timeout, int cycles, int limit) {
+                      int tier_timeout, int cycles, int limit, engines_kind kind) {
     apx_str q = {0};
     apx_str_assign_c(&q, query);
     util_trim(&q);  // reject whitespace-only queries
@@ -75,7 +79,7 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
         int64_t t0 = util_steady_ms();
         engines_outcome out;
         engines_outcome_init(&out);
-        engines_search(&out, engine_filter, query, -1);  // -1: no budget cap
+        engines_search(&out, engine_filter, kind, query, -1);  // -1: no budget cap
         search_attempt a;
         search_attempt_init(&a);
         apx_str_assign_c(&a.engine, engine_filter);
@@ -92,6 +96,7 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
             if (!r.attempts) apx_oom();
         }
         r.attempts[r.attempts_n++] = a;  // record the single attempt
+        r.kind = kind;                    // the result reports its kind
         if (out.ok) {                    // adopt the results wholesale
             r.ok = true;
             apx_str_assign_c(&r.engine, engine_filter);
@@ -101,11 +106,16 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
             r.web_cap = out.web_cap;
             out.web = NULL;  // ownership moved to the result
             out.web_n = out.web_cap = 0;
+            r.images = out.images;  // steal the image array too
+            r.images_n = out.images_n;
+            r.images_cap = out.images_cap;
+            out.images = NULL;
+            out.images_n = out.images_cap = 0;
         }
         r.total_elapsed_ms = util_steady_ms() - t0;
         engines_outcome_free(&out);
     } else {
-        search_run(&r, query, tier_timeout, cycles);  // the tiered race
+        search_run(&r, kind, query, tier_timeout, cycles);  // the tiered race
     }
 
     if (!r.ok) {  // nothing won: report the failure
@@ -144,17 +154,31 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
     }
 
     int n = 0;
-    for (size_t i = 0; i < r.web_n; i++) {  // winner: plain-text output
-        if (n++ >= limit) break;                // honor the result limit
-        printf("%s\n", apx_cstr(&r.web[i].title));
-        printf("  %s\n", apx_cstr(&r.web[i].url));
-        if (r.web[i].snippet.len) {  // snippet when the engine gave one
-            apx_str trunc = {0};
-            util_utf8_truncate(&trunc, apx_cstr(&r.web[i].snippet), 240);  // keep it short
-            printf("  %s\n", apx_cstr(&trunc));
-            apx_str_free(&trunc);
+    if (r.kind == ENGINES_IMAGES) {  // plain-text image output
+        for (size_t i = 0; i < r.images_n; i++) {
+            if (n++ >= limit) break;            // honor the result limit
+            printf("%s\n", apx_cstr(&r.images[i].title));
+            printf("  %s\n", apx_cstr(&r.images[i].image_url));
+            if (r.images[i].page_url.len)       // source page when known
+                printf("  %s\n", apx_cstr(&r.images[i].page_url));
+            if (r.images[i].width || r.images[i].height) {  // pixel size
+                printf("  %dx%d\n", r.images[i].width, r.images[i].height);
+            }
+            printf("\n");  // blank line between images
         }
-        printf("\n");  // blank line between results
+    } else {
+        for (size_t i = 0; i < r.web_n; i++) {  // winner: plain-text output
+            if (n++ >= limit) break;                // honor the result limit
+            printf("%s\n", apx_cstr(&r.web[i].title));
+            printf("  %s\n", apx_cstr(&r.web[i].url));
+            if (r.web[i].snippet.len) {  // snippet when the engine gave one
+                apx_str trunc = {0};
+                util_utf8_truncate(&trunc, apx_cstr(&r.web[i].snippet), 240);  // keep it short
+                printf("  %s\n", apx_cstr(&trunc));
+                apx_str_free(&trunc);
+            }
+            printf("\n");  // blank line between results
+        }
     }
     if (verbose) {  // winning engine and the full trace
         fprintf(stderr, "engine: %s (tier %d), %lld ms\n", apx_cstr(&r.engine), r.tier,
@@ -175,19 +199,40 @@ int main(int argc, char** argv) {
         // hidden mode: parse a captured engine page to exercise its extractor
         const char* engine = argv[2];
         const char* file = argc > 3 ? argv[3] : NULL;  // reads a saved page
+        bool images = false;                       // --images before the path
+        int argn = 3;                              // first optional argument
+        while (argn < argc && argv[argn][0] == '-') {
+            if (strcmp(argv[argn], "-i") == 0 || strcmp(argv[argn], "--images") == 0) {
+                images = true;                     // parse an image capture
+                argn++;
+            } else {
+                break;                            // not our flag: treat as path
+            }
+        }
+        file = argn < argc ? argv[argn] : file;    // path after the flags
         apx_str body = {0};
         if (file) util_read_file(&body, file);
         engines_outcome out;
         engines_outcome_init(&out);
-        engines_parse_capture(&out, engine, apx_cstr(&body));
-        printf("engine=%s ok=%d count=%zu\n", engine, (int)out.ok, engines_outcome_count(&out));
+        engines_parse_capture(&out, engine, images ? ENGINES_IMAGES : ENGINES_WEB,
+                              apx_cstr(&body));
+        printf("engine=%s ok=%d count=%zu\n", engine, (int)out.ok,
+               engines_outcome_count(&out));
         int n = 0;
-        for (size_t i = 0; i < out.web_n; i++) {  // dump what was parsed
-            apx_str trunc = {0};
-            util_utf8_truncate(&trunc, apx_cstr(&out.web[i].snippet), 100);  // keep it short
-            printf("[%d] %s\n    %s\n    %s\n", n++, apx_cstr(&out.web[i].title),
-                   apx_cstr(&out.web[i].url), apx_cstr(&trunc));
-            apx_str_free(&trunc);
+        if (out.kind == ENGINES_IMAGES) {          // dump what was parsed
+            for (size_t i = 0; i < out.images_n; i++) {
+                printf("[%d] %s\n    %s\n    %s\n    %dx%d\n", n++, apx_cstr(&out.images[i].title),
+                       apx_cstr(&out.images[i].image_url), apx_cstr(&out.images[i].page_url),
+                       out.images[i].width, out.images[i].height);
+            }
+        } else {
+            for (size_t i = 0; i < out.web_n; i++) {
+                apx_str trunc = {0};
+                util_utf8_truncate(&trunc, apx_cstr(&out.web[i].snippet), 100);  // keep it short
+                printf("[%d] %s\n    %s\n    %s\n", n++, apx_cstr(&out.web[i].title),
+                       apx_cstr(&out.web[i].url), apx_cstr(&trunc));
+                apx_str_free(&trunc);
+            }
         }
         int rc = engines_outcome_count(&out) > 0 ? 0 : 1;  // rc 1 if nothing parsed
         engines_outcome_free(&out);
@@ -197,7 +242,7 @@ int main(int argc, char** argv) {
 
     apx_str query = {0}, output = {0}, engine = {0};
     apx_str_assign_c(&output, "plain");  // default output format
-    bool verbose = false;
+    bool verbose = false, images = false;
     int tier_timeout = 1000, limit = 20, cycles = 3;  // cli defaults
 
     for (int i = 1; i < argc; i++) {  // walk the arguments
@@ -240,6 +285,8 @@ int main(int argc, char** argv) {
             }
             limit = atoi(argv[++i]);
             if (limit <= 0) limit = 20;  // sane default
+        } else if (strcmp(a, "-i") == 0 || strcmp(a, "--images") == 0) {
+            images = true;  // search images instead of the web
         } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
             verbose = true;  // show the fallback trace
         } else if (strcmp(a, "--no-color") == 0) {
@@ -255,16 +302,23 @@ int main(int argc, char** argv) {
 
     bool json_out = strcmp(apx_cstr(&output), "json") == 0 || strcmp(apx_cstr(&output), "j") == 0;
 
-    if (engine.len) {  // validate the -e engine id
+    if (engine.len) {  // validate the -e engine id against the kind
         bool known = false;
         size_t n_ids = 0;
         const char* const* ids = engines_ids(&n_ids);
         for (size_t i = 0; i < n_ids; i++)
             if (strcmp(ids[i], apx_cstr(&engine)) == 0) known = true;  // recognized id
+        if (known && images && !engines_supports_images(apx_cstr(&engine)))
+            known = false;  // engine has no image flow
         if (!known) {
-            fprintf(stderr, "unknown engine '%s' (try: brave, duckduckgo, startpage, mojeek, "
-                            "ecosia, yahoo, google, bing, qwant, lilo, yandex, yep)\n",
-                    apx_cstr(&engine));
+            if (images)
+                fprintf(stderr, "unknown image engine '%s' (try: brave, duckduckgo, "
+                                "startpage, qwant, ecosia, lilo, google, bing, yandex, yahoo)\n",
+                        apx_cstr(&engine));
+            else
+                fprintf(stderr, "unknown engine '%s' (try: brave, duckduckgo, startpage, mojeek, "
+                                "ecosia, yahoo, google, bing, qwant, lilo, yandex, yep)\n",
+                        apx_cstr(&engine));
             apx_str_free(&query);
             apx_str_free(&output);
             apx_str_free(&engine);
@@ -281,7 +335,7 @@ int main(int argc, char** argv) {
     }
 
     int rc = cmd_search(apx_cstr(&query), apx_cstr(&engine), json_out, verbose, tier_timeout,
-                        cycles, limit);
+                        cycles, limit, images ? ENGINES_IMAGES : ENGINES_WEB);
     apx_str_free(&query);  // release the option strings
     apx_str_free(&output);
     apx_str_free(&engine);

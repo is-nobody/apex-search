@@ -437,6 +437,27 @@ static void fail_outcome(engines_outcome* o, const char* err) {
     apx_str_assign_c(&o->error, err);
 }
 
+// build a successful image outcome with n image results
+static void ok_images_outcome(engines_outcome* o, int n) {
+    engines_outcome_free(o);
+    engines_outcome_init(o);
+    o->ok = true;
+    o->kind = ENGINES_IMAGES;
+    for (int i = 0; i < n; i++) {
+        apx_str title = {0}, image = {0}, thumb = {0}, page = {0};
+        apx_str_assign_c(&title, "Image ");
+        apx_str_append_int(&title, i);
+        apx_str_assign_c(&image, "https://img.example.com/p");
+        apx_str_append_int(&image, i);
+        apx_str_append_c(&image, ".jpg");
+        apx_str_assign_c(&thumb, "https://img.example.com/t");
+        apx_str_append_int(&thumb, i);
+        apx_str_assign_c(&page, "https://example.com/page");
+        apx_str_append_int(&page, i);
+        engines_outcome_push_image(o, title, image, thumb, page, 640, 480);
+    }
+}
+
 // engine redirect unwrapping, brave cloaks, tier tables and the registry
 static void test_engines(void) {
     printf("engines: redirect unwrap + tiers\n");
@@ -528,6 +549,37 @@ static void test_engines(void) {
             if (strcmp(ids[i], want[i]) != 0) ids_ok = false;
     check(ids_ok, "engine registry", "");
 
+    size_t n_img = 0;
+    const char* const* imgs = engines_image_ids(&n_img);
+    const char* want_images[] = {"duckduckgo", "brave", "startpage", "qwant",
+                                 "ecosia", "lilo", "google", "bing", "yandex",
+                                 "yahoo"};
+    bool img_ok = n_img == 10;
+    if (img_ok)
+        for (int i = 0; i < 10; i++)
+            if (strcmp(imgs[i], want_images[i]) != 0) img_ok = false;
+    check(img_ok, "image engine registry", "");
+    check(engines_supports_images("brave") && engines_supports_images("bing") &&
+              engines_supports_images("yahoo") && engines_supports_images("qwant"),
+          "image support flags for image engines", "");
+    check(!engines_supports_images("mojeek") && !engines_supports_images("yep"),
+          "mojeek and yep stay web-only", "");
+
+    size_t n_itiers = 0;
+    const search_tier_info* itiers = search_image_tiers(&n_itiers);
+    bool ilayout = n_itiers == 3 && itiers[0].n == 3 &&
+                   strcmp(itiers[0].engines[0], "brave") == 0 &&
+                   strcmp(itiers[0].engines[1], "duckduckgo") == 0 &&
+                   strcmp(itiers[0].engines[2], "startpage") == 0 &&
+                   itiers[1].n == 3 && strcmp(itiers[1].engines[0], "qwant") == 0 &&
+                   strcmp(itiers[1].engines[1], "ecosia") == 0 &&
+                   strcmp(itiers[1].engines[2], "lilo") == 0 && itiers[2].n == 4 &&
+                   strcmp(itiers[2].engines[0], "google") == 0 &&
+                   strcmp(itiers[2].engines[1], "bing") == 0 &&
+                   strcmp(itiers[2].engines[2], "yandex") == 0 &&
+                   strcmp(itiers[2].engines[3], "yahoo") == 0;
+    check(ilayout, "image tier table layout", "");
+
     {
         // offline capture parse: yandex organic results come from
         // li.serp-item blocks with OrganicTitle-Link anchors
@@ -545,7 +597,7 @@ static void test_engines(void) {
             "</ul>";
         engines_outcome o;
         engines_outcome_init(&o);
-        engines_parse_capture(&o, "yandex", page);
+        engines_parse_capture(&o, "yandex", ENGINES_WEB, page);
         check(o.ok && engines_outcome_count(&o) == 2, "yandex capture parses 2 results", "");
         if (engines_outcome_count(&o) >= 2) {
             check(strcmp(apx_cstr(&o.web[0].url), "https://www.rust-lang.org/") == 0,
@@ -569,18 +621,19 @@ static void test_engines(void) {
             "\"desc\":\"ad\"}]}]}}}}";
         engines_outcome o;
         engines_outcome_init(&o);
-        engines_parse_capture(&o, "qwant", body);
+        engines_parse_capture(&o, "qwant", ENGINES_WEB, body);
         check(o.ok && engines_outcome_count(&o) == 2, "qwant capture parses 2 web results", "");
         if (engines_outcome_count(&o) >= 1)
             check(strcmp(apx_cstr(&o.web[0].url), "https://www.rust-lang.org/") == 0,
                   "qwant url extracted", "");
         engines_outcome_free(&o);
         engines_outcome_init(&o);
-        engines_parse_capture(&o, "lilo", body);
+        engines_parse_capture(&o, "lilo", ENGINES_WEB, body);
         check(o.ok && engines_outcome_count(&o) == 2, "lilo capture parses 2 web results", "");
         engines_outcome_free(&o);
         engines_outcome_init(&o);
-        engines_parse_capture(&o, "qwant", "{\"status\":\"error\",\"data\":{\"error_code\":50}}");
+        engines_parse_capture(&o, "qwant", ENGINES_WEB,
+                            "{\"status\":\"error\",\"data\":{\"error_code\":50}}");
         check(!o.ok && o.blocked, "qwant error envelope classifies as blocked", "");
         engines_outcome_free(&o);
     }
@@ -595,13 +648,274 @@ static void test_engines(void) {
             "\"snippet\":\"The Rust book.\"}]}]";
         engines_outcome o;
         engines_outcome_init(&o);
-        engines_parse_capture(&o, "yep", body);
+        engines_parse_capture(&o, "yep", ENGINES_WEB, body);
         check(o.ok && engines_outcome_count(&o) == 2, "yep capture parses 2 results", "");
         if (engines_outcome_count(&o) >= 1)
             check(util_contains(apx_cstr(&o.web[0].snippet), "systems programming") &&
                       !util_contains(apx_cstr(&o.web[0].snippet), "<b>"),
                   "yep snippet html stripped", "");
         engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: bing image tiles carry the m attribute json
+        // with purl (page), murl (image) and turl (thumb)
+        const char* page =
+            "<ul><li><a class=\"iusc\" "
+            "m=\"{&quot;cid&quot;:&quot;a1&quot;,&quot;purl&quot;:&quot;https://facts.net/a&quot;,"
+            "&quot;murl&quot;:&quot;https://img.facts.net/x.jpg&quot;,"
+            "&quot;turl&quot;:&quot;https://tse1.mm.bing.net/th?id=1&quot;}\">"
+            "<img src=\"https://tse1.mm.bing.net/th?id=1\" alt=\"Red panda on a log\"></a></li>"
+            "<li><a class=\"iusc\" m=\"{&quot;purl&quot;:&quot;https://facts.net/b&quot;,"
+            "&quot;murl&quot;:&quot;https://img.facts.net/y.png&quot;,"
+            "&quot;turl&quot;:&quot;https://tse2.mm.bing.net/th?id=2&quot;}\">"
+            "<img src=\"https://tse2.mm.bing.net/th?id=2\" alt=\"Sleeping panda\"></a></li>"
+            "</ul>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "bing", ENGINES_IMAGES, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "bing image capture parses 2 tiles", "");
+        if (engines_outcome_count(&o) >= 2) {
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.facts.net/x.jpg") == 0,
+                  "bing murl extracted", "");
+            check(strcmp(apx_cstr(&o.images[0].page_url), "https://facts.net/a") == 0,
+                  "bing purl extracted", "");
+            check(strcmp(apx_cstr(&o.images[1].thumb_url), "https://tse2.mm.bing.net/th?id=2") == 0,
+                  "bing turl extracted", "");
+            check(strcmp(apx_cstr(&o.images[0].title), "Red panda on a log") == 0,
+                  "bing alt title extracted", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: yahoo image tiles carry data-origurl,
+        // data-referenceurl and a thumb img with data-meta {"ow":W,"oh":H}
+        const char* page =
+            "<ul><li class=\"tile Sr\" id=\"resitem-0\">"
+            "<a class=\"image-tile\" href=\"/r\" data-origurl=\"https://facts.net/x.jpeg\" "
+            "data-referenceurl=\"https://facts.net/panda\">"
+            "<img src=\"https://tse1.mm.bing.net/th?id=1\" "
+            "data-meta=\"{&quot;ow&quot;:4000,&quot;oh&quot;:2666}\">"
+            "<p class=\"tile-domain\">facts.net</p>"
+            "<p class=\"tile-title\">Red panda facts</p></a></li></ul>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "yahoo", ENGINES_IMAGES, page);
+        check(o.ok && engines_outcome_count(&o) == 1, "yahoo image capture parses 1 tile", "");
+        if (engines_outcome_count(&o) >= 1) {
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://facts.net/x.jpeg") == 0,
+                  "yahoo data-origurl extracted", "");
+            check(strcmp(apx_cstr(&o.images[0].page_url), "https://facts.net/panda") == 0,
+                  "yahoo data-referenceurl extracted", "");
+            check(o.images[0].width == 4000 && o.images[0].height == 2666,
+                  "yahoo data-meta dimensions extracted", "");
+            check(strcmp(apx_cstr(&o.images[0].title), "Red panda facts") == 0,
+                  "yahoo tile-title extracted", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: brave images live in the sveltekit payload
+        // with unquoted keys: results:[{title,url,thumbnail:{src},properties:...}]
+        const char* page =
+            "kit.start(app, element, {node_ids: [0, 19], data: ["
+            "{\"type\":\"data\",\"data\":{userAgent:{uaString:\"x\"}}},"
+            "(function(a,b){return {type:\"data\",data:{body:{response:{type:\"images\","
+            "query:{original:\"red panda\"},results:["
+            "{title:\"Red panda\",url:\"https://zoo.org/panda\",source:\"zoo.org\","
+            "thumbnail:{src:\"https://imgs.search.brave.com/t1\",height:281,width:500},"
+            "properties:{url:\"https://zoo.org/panda.jpg\",height:1080,width:1920}},"
+            "{title:\"Panda cub\",url:\"https://zoo.org/cub\","
+            "thumbnail:{src:\"https://imgs.search.brave.com/t2\"},"
+            "properties:{url:\"https://zoo.org/cub.jpg\",height:800,width:1200}}]}}}}})(a,b)]});";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "brave", ENGINES_IMAGES, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "brave image payload parses 2 tiles", "");
+        if (engines_outcome_count(&o) >= 2) {
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://zoo.org/panda.jpg") == 0,
+                  "brave properties.url extracted", "");
+            check(strcmp(apx_cstr(&o.images[0].thumb_url), "https://imgs.search.brave.com/t1") == 0,
+                  "brave thumbnail.src extracted", "");
+            check(strcmp(apx_cstr(&o.images[0].page_url), "https://zoo.org/panda") == 0,
+                  "brave page url extracted", "");
+            check(o.images[0].width == 1920 && o.images[0].height == 1080,
+                  "brave properties dimensions extracted", "");
+            check(strcmp(apx_cstr(&o.images[1].title), "Panda cub") == 0,
+                  "brave second item title extracted", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: duckduckgo images answer i.js json with
+        // title, image, thumbnail, url, width and height
+        const char* body =
+            "{\"results\":["
+            "{\"title\":\"Red panda\",\"image\":\"https://img.zoo.org/a.jpg\","
+            "\"thumbnail\":\"https://tse.ddg.dev/th?id=1\","
+            "\"url\":\"https://zoo.org/panda\",\"height\":800,\"width\":1200},"
+            "{\"title\":\"Cub\",\"image\":\"https://img.zoo.org/b.jpg\","
+            "\"thumbnail\":\"https://tse.ddg.dev/th?id=2\","
+            "\"url\":\"https://zoo.org/cub\",\"height\":600,\"width\":900}]}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "duckduckgo", ENGINES_IMAGES, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "duckduckgo image json parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.zoo.org/a.jpg") == 0 &&
+                      o.images[0].width == 1200 && o.images[0].height == 800,
+                  "duckduckgo image fields extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: qwant and lilo images answer the same v3
+        // envelope with a plain items array
+        const char* body =
+            "{\"status\":\"success\",\"data\":{\"result\":{\"items\":["
+            "{\"title\":\"Red panda\",\"url\":\"https://zoo.org/panda\","
+            "\"media\":\"https://img.zoo.org/a.jpg\",\"thumbnail\":\"https://s1.qwant.com/t1\","
+            "\"width\":1200,\"height\":800},"
+            "{\"title\":\"Cub\",\"url\":\"https://zoo.org/cub\","
+            "\"media\":\"https://img.zoo.org/b.jpg\",\"thumbnail\":\"https://s1.qwant.com/t2\","
+            "\"width\":900,\"height\":600}]}}}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "qwant", ENGINES_IMAGES, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "qwant image json parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.zoo.org/a.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].thumb_url), "https://s1.qwant.com/t1") == 0,
+                  "qwant media and thumbnail extracted", "");
+        engines_outcome_free(&o);
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "lilo", ENGINES_IMAGES, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "lilo image json parses 2 items", "");
+        engines_outcome_free(&o);
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "qwant", ENGINES_IMAGES,
+                              "{\"status\":\"error\",\"data\":{\"error_code\":50}}");
+        check(!o.ok && o.blocked, "qwant images error envelope classifies as blocked", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: startpage images embed an
+        // AppSerpImages props document with rawImageUrl and altClickUrl
+        const char* page =
+            "<script>React.createElement(UIStartpage.AppSerpImages, "
+            "{\"render\":{\"presenter\":{\"regions\":{\"mainline\":["
+            "{\"display_type\":\"images-bing\",\"results\":["
+            "{\"title\":\"Red panda\",\"rawImageUrl\":\"https://img.zoo.org/a.jpg\","
+            "\"altClickUrl\":\"https://zoo.org/panda\",\"thumbnailUrl\":\"/av/proxy?pi=1\","
+            "\"width\":1200,\"height\":800},"
+            "{\"title\":\"Cub\",\"rawImageUrl\":\"https://img.zoo.org/b.jpg\","
+            "\"altClickUrl\":\"https://zoo.org/cub\",\"width\":900,\"height\":600}]},"
+            "{\"display_type\":\"web-google\",\"results\":[{\"title\":\"web\",\"url\":\"x\"}]}]}}}})"
+            ";</script>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "startpage", ENGINES_IMAGES, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "startpage images props parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.zoo.org/a.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].page_url), "https://zoo.org/panda") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].thumb_url),
+                             "https://www.startpage.com/av/proxy?pi=1") == 0,
+                  "startpage image fields extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: google image anchors carry /imgres? with
+        // imgurl, imgrefurl, w and h; the inner img gives thumb and title
+        const char* page =
+            "<div><a href=\"/imgres?imgurl=https%3A%2F%2Fimg.zoo.org%2Fa.jpg&amp;"
+            "imgrefurl=https%3A%2F%2Fzoo.org%2Fpanda&amp;w=1200&amp;h=800\">"
+            "<img src=\"https://encrypted-tbn0.gstatic.com/t1\" alt=\"Red panda\"></a>"
+            "<a href=\"/imgres?imgurl=https%3A%2F%2Fimg.zoo.org%2Fb.jpg&amp;"
+            "imgrefurl=https%3A%2F%2Fzoo.org%2Fcub&amp;w=900&amp;h=600\">"
+            "<img src=\"https://encrypted-tbn0.gstatic.com/t2\" alt=\"Cub\"></a></div>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "google", ENGINES_IMAGES, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "google imgres capture parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.zoo.org/a.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].page_url), "https://zoo.org/panda") == 0 &&
+                      o.images[0].width == 1200 && o.images[0].height == 800 &&
+                      strcmp(apx_cstr(&o.images[0].title), "Red panda") == 0,
+                  "google imgres fields extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: yandex image batches carry "origUrl" with
+        // "thumb", "alt" and dimension fields in a window around it
+        const char* body =
+            "{\"blocks\":[{\"items\":[{"
+            "\"thumb\":{\"url\":\"https://avatars.mds.yandex.net/t1\"},"
+            "\"width\":1200,\"height\":800,\"alt\":\"Red panda photo\","
+            "\"origUrl\":\"https://img.zoo.org/a.jpg\",\"docUrl\":\"https://zoo.org/panda\""
+            "},{\"thumb\":{\"url\":\"https://avatars.mds.yandex.net/t2\"},"
+            "\"alt\":\"Cub photo\",\"origUrl\":\"https://img.zoo.org/b.jpg\"}]}]}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "yandex", ENGINES_IMAGES, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "yandex image batch parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.zoo.org/a.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].thumb_url),
+                             "https://avatars.mds.yandex.net/t1") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].page_url), "https://zoo.org/panda") == 0 &&
+                      o.images[0].width == 1200,
+                  "yandex origUrl/thumb/docUrl extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: ecosia images hydrate a next.js state graph
+        // whose image objects are found by key name, whatever the layout
+        const char* page =
+            "<script id=\"__NEXT_DATA__\" type=\"application/json\">{"
+            "\"props\":{\"pageProps\":{\"data\":{\"images\":["
+            "{\"title\":\"Red panda\",\"imageUrl\":\"https://img.zoo.org/a.jpg\","
+            "\"thumbnailUrl\":\"https://cdn.ecosia.org/t1\",\"sourceUrl\":\"https://zoo.org/panda\","
+            "\"width\":1200,\"height\":800},"
+            "{\"title\":\"Cub\",\"imageUrl\":\"https://img.zoo.org/b.jpg\","
+            "\"thumbnailUrl\":\"https://cdn.ecosia.org/t2\",\"width\":900,\"height\":600}]}}}}"
+            "</script>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "ecosia", ENGINES_IMAGES, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "ecosia next data parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.images[0].image_url), "https://img.zoo.org/a.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.images[0].thumb_url), "https://cdn.ecosia.org/t1") == 0,
+                  "ecosia image keys extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // image captures cap at 25: more input than the cap keeps 25 items
+        apx_str big = {0};
+        apx_str_append_c(&big, "{\"results\":[");
+        for (int i = 0; i < 40; i++) {
+            if (i) apx_str_append_ch(&big, ',');
+            apx_str_append_c(&big, "{\"title\":\"i\",\"image\":\"https://img.example.com/");
+            apx_str_append_int(&big, i);
+            apx_str_append_c(&big, ".jpg\"}");
+        }
+        apx_str_append_c(&big, "]}");
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "duckduckgo", ENGINES_IMAGES, apx_cstr(&big));
+        check(engines_outcome_count(&o) == 25, "image capture caps at 25 results", "");
+        engines_outcome_free(&o);
+        apx_str_free(&big);
     }
 
     apx_str_free(&u);
@@ -816,8 +1130,9 @@ typedef struct fake_backend {
 
 // record each spawned attempt as "engine@tier:budget" and keep it pending
 static void fb_spawn(void* ud, int attempt_id, const char* engine, int tier, const char* query,
-                     int budget_ms) {
+                     int budget_ms, engines_kind kind) {
     (void)query;                                // the fake ignores the query text
+    (void)kind;                                 // and the search kind as well
     fake_backend* fb = (fake_backend*)ud;
     apx_str entry = {0};
     apx_str_append_c(&entry, engine);
@@ -900,6 +1215,18 @@ static void fb_complete(fake_backend* fb, search_runner* r, int attempt_id,
         }
 }
 
+// count "type":"image" entries in one emitted result json
+static size_t fb_count_images(const fake_backend* fb, size_t idx) {
+    const apx_str* j = &fb->emitted.items[idx];
+    size_t n = 0;
+    const char* pos = strstr(apx_cstr(j), "\"type\":\"image\"");
+    while (pos) {
+        n++;
+        pos = strstr(pos + 1, "\"type\":\"image\"");
+    }
+    return n;
+}
+
 // count "type":"web" entries in one emitted result json
 static size_t fb_count_web(const fake_backend* fb, size_t idx) {
     const apx_str* j = &fb->emitted.items[idx];
@@ -922,7 +1249,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "apex", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 20, 0);
         check(fb.launched.n == 3 && strcmp(apx_cstr(&fb.launched.items[0]), "brave@1:7000") == 0 &&
                   strcmp(apx_cstr(&fb.launched.items[1]), "duckduckgo@1:7000") == 0 &&
                   strcmp(apx_cstr(&fb.launched.items[2]), "startpage@1:7000") == 0,
@@ -954,7 +1281,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "apex", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 20, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         fail_outcome(&o, "blocked page");
@@ -990,7 +1317,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "apex", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 20, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         fail_outcome(&o, "x");
@@ -1021,7 +1348,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "apex", 1000, 2, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 2, 20, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         fail_outcome(&o, "x");
@@ -1051,7 +1378,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "apex", 1000, 3, 30, 0);
+        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 30, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         ok_outcome(&o, 0);
@@ -1082,7 +1409,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "apex", 1000, 3, 4, 0);
+        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 4, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         ok_outcome(&o, 10);
@@ -1099,9 +1426,9 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, "first", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "first", 1000, 3, 20, 0);
         int straggler = fb.pending[0];
-        search_runner_start(&r, "second", 1000, 3, 20, 5000);
+        search_runner_start(&r, ENGINES_WEB, "second", 1000, 3, 20, 5000);
         int fresh = fb.pending[3];
         engines_outcome o;
         engines_outcome_init(&o);
@@ -1114,6 +1441,45 @@ static void test_runner(void) {
         search_runner_cancel(&r, 6000);
         check(!search_runner_active(&r), "cancel leaves the runner idle", "");
         search_runner_free(&r);
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
+
+    // image race: image tiers fire without mojeek and yep, an image
+    // outcome finalizes and the json carries image items
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, ENGINES_IMAGES, "panda", 1000, 3, 25, 0);
+        check(fb.launched.n == 3 && strcmp(apx_cstr(&fb.launched.items[0]), "brave@1:7000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[1]), "duckduckgo@1:7000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[2]), "startpage@1:7000") == 0,
+              "image tier 1 fires brave/duckduckgo/startpage", "");
+        engines_outcome o;
+        engines_outcome_init(&o);
+        fail_outcome(&o, "blocked page");
+        fb_complete(&fb, &r, 1, &o, 300);
+        fb_complete(&fb, &r, 2, &o, 300);
+        fb_complete(&fb, &r, 3, &o, 300);
+        engines_outcome_free(&o);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 1000);
+        check(fb.launched.n == 6 && strcmp(apx_cstr(&fb.launched.items[3]), "qwant@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[4]), "ecosia@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[5]), "lilo@2:6000") == 0,
+              "image tier 2 fires qwant/ecosia/lilo only", "");
+        ok_images_outcome(&o, 30);
+        fb_complete(&fb, &r, 4, &o, 1100);  // qwant answers with images
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 1, "image winner finalizes immediately", "");
+        check(util_contains(apx_cstr(&fb.emitted.items[0]), "\"kind\":\"images\"") &&
+                  util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"qwant\""),
+              "image winner kind and engine recorded", "");
+        check(fb_count_images(&fb, 0) == 25, "emitted images honor the 25 limit", "");
+        check(!util_contains(apx_cstr(&fb.emitted.items[0]), "mojeek") &&
+                  !util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"yep\""),
+              "mojeek and yep never fire for images", "");
         search_runner_free(&r);
         fb_free(&fb);
     }
@@ -1158,7 +1524,7 @@ static void test_result_json(void) {
         apx_str j = {0};
         search_result_json(&j, "apex \"q\"", &r, 20, false);
         check(strcmp(apx_cstr(&j),
-                     "{\"ok\":true,\"query\":\"apex \\\"q\\\"\",\"engine\":\"brave\",\"tier\":1,"
+                     "{\"ok\":true,\"query\":\"apex \\\"q\\\"\",\"kind\":\"web\",\"engine\":\"brave\",\"tier\":1,"
                      "\"elapsed_ms\":812,\"results\":[{\"type\":\"web\",\"title\":\"A & \\\"B\\\"\","
                      "\"url\":\"https://a.com/x?y=1&z=2\",\"display_url\":\"a.com\","
                      "\"description\":\"snip\\nline\"}]}") == 0,
@@ -1166,6 +1532,42 @@ static void test_result_json(void) {
         search_result_json(&j, "apex", &r, 20, true);
         check(util_contains(apx_cstr(&j), ",\"attempts\":[{\"engine\":\"brave\",\"tier\":1,"),
               "attempts trace appended for the page", "");
+        apx_str_free(&j);
+        search_result_free(&r);
+    }
+    // image success envelope with one image result
+    {
+        search_result r;
+        search_result_init(&r);
+        r.ok = true;
+        r.kind = ENGINES_IMAGES;
+        apx_str_assign_c(&r.engine, "bing");
+        r.tier = 3;
+        r.total_elapsed_ms = 511;
+        engines_image_result im;
+        engines_image_result_init(&im);
+        apx_str_assign_c(&im.title, "Red panda");
+        apx_str_assign_c(&im.image_url, "https://img.example.com/a.jpg");
+        apx_str_assign_c(&im.thumb_url, "https://tse.example.net/th?id=1");
+        apx_str_assign_c(&im.page_url, "https://example.com/panda");
+        im.width = 1200;
+        im.height = 800;
+        if (r.images_n == r.images_cap) {
+            r.images_cap = r.images_cap ? r.images_cap * 2 : 4;
+            r.images = (engines_image_result*)realloc(r.images,
+                                                       r.images_cap * sizeof(engines_image_result));
+        }
+        r.images[r.images_n++] = im;
+
+        apx_str j = {0};
+        search_result_json(&j, "panda", &r, 25, false);
+        check(strcmp(apx_cstr(&j),
+                     "{\"ok\":true,\"query\":\"panda\",\"kind\":\"images\",\"engine\":\"bing\","
+                     "\"tier\":3,\"elapsed_ms\":511,\"results\":[{\"type\":\"image\","
+                     "\"title\":\"Red panda\",\"image_url\":\"https://img.example.com/a.jpg\","
+                     "\"thumb_url\":\"https://tse.example.net/th?id=1\","
+                     "\"page_url\":\"https://example.com/panda\",\"width\":1200,\"height\":800}]}") == 0,
+              "image success envelope matches the CLI format", "");
         apx_str_free(&j);
         search_result_free(&r);
     }

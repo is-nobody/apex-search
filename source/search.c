@@ -71,6 +71,7 @@ typedef struct thread_arg {
     search_slot* slot;  // target slot, worker holds a ref
     apx_str engine;     // engine id copied for the thread
     apx_str query;      // query text copied for the thread
+    engines_kind kind;  // which kind of search this attempt runs
     int budget_ms;      // per-attempt time budget in ms
 } thread_arg;
 
@@ -83,7 +84,8 @@ static void* thread_fn(void* p) {
     int64_t t0 = util_steady_ms();  // attempt start in steady ms
     engines_outcome out;
     engines_outcome_init(&out);
-    engines_search(&out, apx_cstr(&arg->engine), apx_cstr(&arg->query), arg->budget_ms);
+    engines_search(&out, apx_cstr(&arg->engine), arg->kind, apx_cstr(&arg->query),
+                   arg->budget_ms);
 
     // everything until the unlock runs under mu so the waiter observes the
     // done flag and the payload together, never half-published
@@ -123,7 +125,7 @@ static void* thread_fn(void* p) {
 // can account for it even if the thread never completes; the thread and
 // the state each take a reference so the slot lives until both are done
 static void launch_engine(search_state* st, const char* engine, int tier, const char* query,
-                          int budget_ms) {
+                          int budget_ms, engines_kind kind) {
     search_slot* slot = (search_slot*)calloc(1, sizeof *slot);
     if (!slot) apx_oom();  // abort on allocation failure
     search_attempt_init(&slot->att);
@@ -148,6 +150,7 @@ static void launch_engine(search_state* st, const char* engine, int tier, const 
     arg->slot = slot;
     apx_str_assign_c(&arg->engine, engine);  // copied so the thread owns it
     apx_str_assign_c(&arg->query, query);    // copied so the thread owns it
+    arg->kind = kind;                        // which kind this attempt runs
     arg->budget_ms = budget_ms;
     state_ref(st);   // handed to the worker thread
     slot_ref(slot);  // handed to the worker thread
@@ -229,11 +232,15 @@ static void harvest(search_state* st, search_result* res) {
 // run the tiered engine race for one query: fire every engine of a tier
 // in parallel, wait one window for a usable answer, and fall back tier by
 // tier (then cycle back to tier 1) until an engine wins or cycles run out
-void search_run(search_result* res, const char* query, int tier_timeout_ms, int max_cycles) {
+void search_run(search_result* res, engines_kind kind, const char* query, int tier_timeout_ms,
+                int max_cycles) {
     search_result_init(res);
+    res->kind = kind;                          // the result reports its kind
     int64_t start = util_steady_ms();  // total clock starts now
     size_t n_tiers = 0;
-    const search_tier_info* table = search_tiers(&n_tiers);  // the tier table
+    // images race over the image tier table: only engines with image flows
+    const search_tier_info* table =
+        kind == ENGINES_IMAGES ? search_image_tiers(&n_tiers) : search_tiers(&n_tiers);
     size_t n_windows = 0;
     const int* windows = search_tier_windows(&n_windows);  // windows in units
     if (tier_timeout_ms <= 0) tier_timeout_ms = 1000;      // sane default unit
@@ -267,7 +274,7 @@ void search_run(search_result* res, const char* query, int tier_timeout_ms, int 
                 int64_t left = cycle_start + cycle_budget - util_steady_ms();  // budget left
                 int64_t budget = left < 1 ? 1 : left;  // always at least 1 ms
                 if (budget > 60000) budget = 60000;                            // cap at one minute
-                launch_engine(st, engine, (int)tier + 1, query, (int)budget);
+                launch_engine(st, engine, (int)tier + 1, query, (int)budget, kind);
             }
 
             // window end: the cumulative tier windows since cycle start
@@ -298,14 +305,22 @@ void search_run(search_result* res, const char* query, int tier_timeout_ms, int 
                 apx_str_assign(&res->engine, apx_cstr(&winner->att.engine),
                                winner->att.engine.len);
                 res->tier = winner->att.tier;
-                // steal the winner's result array wholesale and zero the
-                // slot so its later unref will not free it a second time
+                // steal the winner's result arrays wholesale and zero the
+                // slot so its later unref will not free them a second time
                 res->web = winner->out.web;
                 res->web_n = winner->out.web_n;
                 res->web_cap = winner->out.web_cap;
                 winner->out.web = NULL;  // ownership moved to the result
                 winner->out.web_n = winner->out.web_cap = 0;
-                search_dedupe_web(&res->web, &res->web_n);  // drop duplicate urls
+                res->images = winner->out.images;
+                res->images_n = winner->out.images_n;
+                res->images_cap = winner->out.images_cap;
+                winner->out.images = NULL;  // ownership moved to the result
+                winner->out.images_n = winner->out.images_cap = 0;
+                if (kind == ENGINES_IMAGES)
+                    search_dedupe_images(&res->images, &res->images_n);  // dedupe media urls
+                else
+                    search_dedupe_web(&res->web, &res->web_n);  // drop duplicate urls
                 res->total_elapsed_ms = util_steady_ms() - start;
                 harvest(st, res);  // record every attempt of the race
                 state_unref(st);   // drop the main flow's reference
