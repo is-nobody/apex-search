@@ -1,3 +1,8 @@
+// source/selftest.c
+// Implementation of Selftest for Apex Search
+// https://github.com/is-nobody/apex-search
+// MIT license
+
 #include "selftest.h"
 
 #include <stdio.h>
@@ -17,14 +22,15 @@
 #include "url.h"
 #include "x25519.h"
 
-static int g_pass = 0, g_fail = 0;
+static int g_pass = 0, g_fail = 0;   // global pass and fail counters
 
+// record one check result and print a pass or fail line with an optional detail
 static void check(bool ok, const char* name, const char* detail) {
     if (ok) {
-        g_pass++;
+        g_pass++;                             // count the pass
         printf("  [PASS] %s\n", name);
     } else {
-        g_fail++;
+        g_fail++;                             // count the failure
         if (detail && detail[0])
             printf("  [FAIL] %s — %s\n", name, detail);
         else
@@ -32,12 +38,14 @@ static void check(bool ok, const char* name, const char* detail) {
     }
 }
 
+// render n bytes as lowercase hex into a reusable apx_str
 static void hex_of(apx_str* out, const void* p, size_t n) {
     apx_str_clear(out);
     util_hex_encode(out, p, n);
-    util_to_lower(out);
+    util_to_lower(out);                        // known answers are lowercase
 }
 
+// known-answer sha-256, hmac and hkdf checks (rfc 4231 / rfc 5869)
 static void test_sha(void) {
     printf("crypto: SHA-256 / HMAC / HKDF\n");
     uint8_t d[32];
@@ -91,6 +99,7 @@ static void test_sha(void) {
     apx_str_free(&h);
 }
 
+// aes-128 block known answer plus gcm roundtrip, tamper and aad rejection
 static void test_aes(void) {
     printf("crypto: AES-128 / GCM\n");
     uint8_t key[16], pt[16], ct[16];
@@ -116,15 +125,16 @@ static void test_aes(void) {
     check(crypto_gcm_decrypt(&gcm, iv, out, mlen, (const uint8_t*)"aad", 3, tag, back) &&
               memcmp(back, msg, mlen) == 0,
           "gcm roundtrip", "");
-    out[0] ^= 1;
+    out[0] ^= 1;                              // flip one ciphertext bit
     check(!crypto_gcm_decrypt(&gcm, iv, out, mlen, (const uint8_t*)"aad", 3, tag, back),
           "gcm tamper-reject", "");
-    out[0] ^= 1;
+    out[0] ^= 1;                              // restore the bit
     check(!crypto_gcm_decrypt(&gcm, iv, out, mlen, (const uint8_t*)"aaX", 3, tag, back),
           "gcm aad-mismatch-reject", "");
     apx_str_free(&h);
 }
 
+// chacha20-poly1305 rfc 8439 known answers plus a roundtrip
 static void test_chacha(void) {
     printf("crypto: ChaCha20-Poly1305\n");
     uint8_t key[32], iv[12], tag[16], ct[128];
@@ -157,6 +167,7 @@ static void test_chacha(void) {
     apx_str_free(&ib);
 }
 
+// run one x25519 known-answer vector: scalar * u must match the expected hex
 static void x25519_vector(const char* s_hex, const char* u_hex, const char* out_hex,
                           const char* name) {
     apx_str s = {0}, u = {0};
@@ -176,6 +187,7 @@ static void x25519_vector(const char* s_hex, const char* u_hex, const char* out_
     apx_str_free(&u);
 }
 
+// x25519 rfc 7748 vectors plus a full diffie-hellman key agreement
 static void test_x25519(void) {
     printf("crypto: X25519\n");
     x25519_vector("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
@@ -205,8 +217,8 @@ static void test_x25519(void) {
                  "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f") == 0,
           "x25519 DH public B", "");
     uint8_t k1[32], k2[32];
-    crypto_x25519(k1, (const uint8_t*)a.data, (const uint8_t*)B.data);
-    crypto_x25519(k2, (const uint8_t*)b.data, (const uint8_t*)A.data);
+    crypto_x25519(k1, (const uint8_t*)a.data, (const uint8_t*)B.data);  // alice with bob's pub
+    crypto_x25519(k2, (const uint8_t*)b.data, (const uint8_t*)A.data);  // bob with alice's pub
     hex_of(&h, k1, 32);
     check(memcmp(k1, k2, 32) == 0 &&
               strcmp(apx_cstr(&h),
@@ -219,6 +231,7 @@ static void test_x25519(void) {
     apx_str_free(&B);
 }
 
+// decode a canned gzip stream with dynamic huffman blocks and stored bytes
 static void test_inflate(void) {
     printf("inflate: gzip/deflate\n");
     apx_str gz = {0};
@@ -236,6 +249,7 @@ static void test_inflate(void) {
     bool ok = decoded && inflate_decompress(apx_cstr(&gz), gz.len, &out, INFLATE_AUTO,
                                             32 * 1024 * 1024);
     bool end_ok = false;
+    // scan for the trailing "END." marker, it must sit exactly at the end
     if (ok && out.len >= 4)
         for (size_t k = 0; k + 4 <= out.len; k++)
             if (memcmp(out.data + k, "END.", 4) == 0) {
@@ -250,6 +264,7 @@ static void test_inflate(void) {
     apx_str_free(&gz);
 }
 
+// url parsing, relative resolution, canonical keys and percent coding
 static void test_url(void) {
     printf("url: parse/resolve/canonical\n");
     url_parsed p;
@@ -288,6 +303,7 @@ static void test_url(void) {
     apx_str_free(&r);
 }
 
+// dom building, selectors, entities and raw script content
 static void test_html(void) {
     printf("html: DOM + entities\n");
     html_document doc;
@@ -340,6 +356,7 @@ static void test_html(void) {
     html_document_free(&doc);
 }
 
+// json scalars and escapes, dump format and lenient trailing data
 static void test_json(void) {
     printf("json: parse/dump\n");
     json_value* v = json_parse("{\"results\":[{\"title\":\"a\\u00e9b\",\"n\":-12.5,\"ok\":true,\"x\":null}]}", 64);
@@ -374,6 +391,7 @@ static void test_json(void) {
     json_value_free(v2);
 }
 
+// base64 and base64url roundtrips plus small string helpers
 static void test_util(void) {
     printf("util: base64 / strings\n");
     apx_str a = {0}, b = {0};
@@ -394,6 +412,7 @@ static void test_util(void) {
     apx_str_free(&a);
 }
 
+// build a successful outcome with n synthetic web results
 static void ok_outcome(engines_outcome* o, int n) {
     engines_outcome_free(o);
     engines_outcome_init(o);
@@ -411,12 +430,14 @@ static void ok_outcome(engines_outcome* o, int n) {
     }
 }
 
+// build a failed outcome carrying only an error string
 static void fail_outcome(engines_outcome* o, const char* err) {
     engines_outcome_free(o);
     engines_outcome_init(o);
     apx_str_assign_c(&o->error, err);
 }
 
+// engine redirect unwrapping, brave cloaks, tier tables and the registry
 static void test_engines(void) {
     printf("engines: redirect unwrap + tiers\n");
     apx_str u = {0};
@@ -502,6 +523,7 @@ static void test_engines(void) {
     apx_str_free(&u);
 }
 
+// count distinct strings in a vector without modifying the originals
 static size_t count_distinct(const apx_str_vec* v) {
     apx_str* uniq = NULL;
     size_t n = 0, cap = 0;
@@ -524,8 +546,10 @@ static size_t count_distinct(const apx_str_vec* v) {
     return n;
 }
 
+// persona generation: determinism, rotation, pinning, copies and cookie jars
 static void test_identity(void) {
     printf("identity: per-request persona rotation\n");
+    // 200 deterministic personas: UA, platform and client hints must agree
     {
         char detail[256];
         for (uint64_t seed = 1; seed <= 200; seed++) {
@@ -556,10 +580,11 @@ static void test_identity(void) {
             check(util_contains(apx_cstr(&p.sec_ch_ua_platform), apx_cstr(&p.platform_word)),
                   "persona platform hint matches platform word", apx_cstr(&p.sec_ch_ua_platform));
             identity_persona_free(&p);
-            if (g_fail) return;
+            if (g_fail) return;                  // bail out early on any failure
         }
         printf("  (200 deterministic personas verified)\n");
     }
+    // 64 random draws must rotate the UA, platform and language
     {
         apx_str_vec uas = {0}, plats = {0}, langs = {0};
         for (int i = 0; i < 64; i++) {
@@ -586,6 +611,7 @@ static void test_identity(void) {
         apx_str_vec_free(&plats);
         apx_str_vec_free(&langs);
     }
+    // a pinned chrome major keeps the version but rotates the rest
     {
         identity_persona a, b;
         identity_persona_init(&a);
@@ -610,6 +636,7 @@ static void test_identity(void) {
         identity_persona_free(&a);
         identity_persona_free(&b);
     }
+    // request copies share a persona while fresh requests draw new ones
     {
         http_request r;
         http_request_init(&r);
@@ -642,6 +669,7 @@ static void test_identity(void) {
         http_request_free(&r2);
         http_request_free(&r);
     }
+    // cookie jars stay host-scoped and are never persisted
     {
         http_response resp;
         http_response_init(&resp);
@@ -670,6 +698,7 @@ static void test_identity(void) {
         apx_str_free(&line);
         http_response_free(&resp);
     }
+    // the entropy counter proves draws actually hit the os rng
     {
         uint64_t before = util_random_bytes_drawn();
         identity_persona p;
@@ -683,24 +712,28 @@ static void test_identity(void) {
     }
 }
 
+// in-memory backend that records spawns, timers and emissions so the tier
+// machine can be exercised without any real network
+// (fields are inspected directly by the asserts below)
 typedef struct fake_backend {
-    search_runner_backend base;
-    apx_str_vec launched;
+    search_runner_backend base;             // vtable the runner calls into
+    apx_str_vec launched;                  // "engine@tier:budget" per spawn
     struct {
-        int id;
-        int delay;
+        int id;                             // timer id from set_timer
+        int delay;                          // armed delay in ms
     } timers[64];
-    size_t timers_n;
-    bool cleared;
-    apx_str_vec emitted;
-    apx_str_vec progress;
-    int pending[64];
-    size_t pending_n;
+    size_t timers_n;                       // number of recorded timers
+    bool cleared;                          // set when the runner cleared timers
+    apx_str_vec emitted;                    // final result json documents
+    apx_str_vec progress;                   // progress event json documents
+    int pending[64];                       // attempt ids not yet completed
+    size_t pending_n;                      // number of pending attempts
 } fake_backend;
 
+// record each spawned attempt as "engine@tier:budget" and keep it pending
 static void fb_spawn(void* ud, int attempt_id, const char* engine, int tier, const char* query,
                      int budget_ms) {
-    (void)query;
+    (void)query;                                // the fake ignores the query text
     fake_backend* fb = (fake_backend*)ud;
     apx_str entry = {0};
     apx_str_append_c(&entry, engine);
@@ -709,9 +742,10 @@ static void fb_spawn(void* ud, int attempt_id, const char* engine, int tier, con
     apx_str_append_ch(&entry, ':');
     apx_str_append_int(&entry, budget_ms);
     apx_str_vec_push(&fb->launched, entry);
-    fb->pending[fb->pending_n++] = attempt_id;
+    fb->pending[fb->pending_n++] = attempt_id;  // remember the in-flight id
 }
 
+// record an armed timer id and delay, capped at 64 entries
 static void fb_set_timer(void* ud, int timer_id, int64_t delay_ms) {
     fake_backend* fb = (fake_backend*)ud;
     if (fb->timers_n < 64) {
@@ -721,12 +755,14 @@ static void fb_set_timer(void* ud, int timer_id, int64_t delay_ms) {
     }
 }
 
+// note that the runner cleared its window timers
 static void fb_clear_timers(void* ud) {
     fake_backend* fb = (fake_backend*)ud;
     fb->cleared = true;
     fb->timers_n = 0;
 }
 
+// record a final result json document
 static void fb_emit(void* ud, const char* json) {
     fake_backend* fb = (fake_backend*)ud;
     apx_str s = {0};
@@ -734,6 +770,7 @@ static void fb_emit(void* ud, const char* json) {
     apx_str_vec_push(&fb->emitted, s);
 }
 
+// record a progress event json document
 static void fb_progress(void* ud, const char* json) {
     fake_backend* fb = (fake_backend*)ud;
     apx_str s = {0};
@@ -741,6 +778,7 @@ static void fb_progress(void* ud, const char* json) {
     apx_str_vec_push(&fb->progress, s);
 }
 
+// wire the fake backend callbacks to the struct itself
 static void fb_init(fake_backend* fb) {
     memset(fb, 0, sizeof *fb);
     fb->base.userdata = fb;
@@ -751,19 +789,24 @@ static void fb_init(fake_backend* fb) {
     fb->base.attempt_progress = fb_progress;
 }
 
+// free the recorded vectors
 static void fb_free(fake_backend* fb) {
     apx_str_vec_free(&fb->launched);
     apx_str_vec_free(&fb->emitted);
     apx_str_vec_free(&fb->progress);
 }
 
+// id of the most recently armed timer
 static int fb_last_timer_id(fake_backend* fb) { return fb->timers[fb->timers_n - 1].id; }
+// delay of the most recently armed timer
 static int fb_last_timer_delay(fake_backend* fb) { return fb->timers[fb->timers_n - 1].delay; }
 
+// deliver an attempt outcome to the runner and drop it from the pending set
 static void fb_complete(fake_backend* fb, search_runner* r, int attempt_id,
                         const engines_outcome* out, int64_t now_ms) {
     int64_t elapsed = 100;
     search_runner_on_attempt_done(r, attempt_id, out, elapsed, now_ms);
+    // remove the completed attempt from the pending list
     for (size_t i = 0; i < fb->pending_n; i++)
         if (fb->pending[i] == attempt_id) {
             memmove(fb->pending + i, fb->pending + i + 1,
@@ -773,6 +816,7 @@ static void fb_complete(fake_backend* fb, search_runner* r, int attempt_id,
         }
 }
 
+// count "type":"web" entries in one emitted result json
 static size_t fb_count_web(const fake_backend* fb, size_t idx) {
     const apx_str* j = &fb->emitted.items[idx];
     size_t n = 0;
@@ -784,9 +828,11 @@ static size_t fb_count_web(const fake_backend* fb, size_t idx) {
     return n;
 }
 
+// drive the event-driven tier machine through its scenarios with a fake backend
 static void test_runner(void) {
     printf("runner: event-driven tier machine\n");
 
+    // tier 1: three engines fire together, first usable result finalizes
     {
         fake_backend fb;
         fb_init(&fb);
@@ -818,6 +864,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
+    // all of tier 1 fails: tier 2 fires at the window end and wins
     {
         fake_backend fb;
         fb_init(&fb);
@@ -851,6 +898,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
+    // tier 3 skips mojeek while its tier 2 request is still in flight
     {
         fake_backend fb;
         fb_init(&fb);
@@ -877,6 +925,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
+    // two full cycles exhaust and fail with the native error
     {
         fake_backend fb;
         fb_init(&fb);
@@ -906,6 +955,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
+    // canonical dedup trims utm and www variants from the results
     {
         fake_backend fb;
         fb_init(&fb);
@@ -936,6 +986,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
+    // the result limit truncates the emitted list
     {
         fake_backend fb;
         fb_init(&fb);
@@ -952,6 +1003,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
+    // a straggler from an abandoned search cannot win the replacement
     {
         fake_backend fb;
         fb_init(&fb);
@@ -977,8 +1029,10 @@ static void test_runner(void) {
     }
 }
 
+// verify the json envelopes match what the CLI prints
 static void test_result_json(void) {
     printf("runner: CLI json parity\n");
+    // success envelope with one web result and an optional attempts trace
     {
         search_result r;
         search_result_init(&r);
@@ -1025,6 +1079,7 @@ static void test_result_json(void) {
         apx_str_free(&j);
         search_result_free(&r);
     }
+    // empty and error envelopes
     {
         search_result r;
         search_result_init(&r);
@@ -1041,6 +1096,7 @@ static void test_result_json(void) {
     }
 }
 
+// run every test group and print the pass/fail tally
 int selftest_run_all(void) {
     printf("Apex Search selftest\n====================\n");
     test_sha();

@@ -1,3 +1,8 @@
+// source/main.c
+// Implementation of CLI entry point for Apex Search
+// https://github.com/is-nobody/apex-search
+// MIT license
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +14,7 @@
 #include "selftest.h"
 #include "util.h"
 
+// usage, privacy posture and tier map printed by --help
 static const char* const kUsage =
     "apex-search — tiered meta-search over public engines (no APIs, no ads)\n"
     "\n"
@@ -48,58 +54,60 @@ static const char* const kUsage =
     "\n"
     "Tiers fire on a strict stagger; whichever engine answers first wins.\n";
 
+// run one search and print it in the requested format; engine_filter, when
+// non-empty, bypasses the tier race and queries that single engine directly
 static int cmd_search(const char* query, const char* engine_filter, bool json_out, bool verbose,
                       int tier_timeout, int cycles, int limit) {
     apx_str q = {0};
     apx_str_assign_c(&q, query);
-    util_trim(&q);
+    util_trim(&q);  // reject whitespace-only queries
     if (q.len == 0) {
         fprintf(stderr, "empty query\n");
         apx_str_free(&q);
-        return 2;
+        return 2;  // usage error
     }
     apx_str_free(&q);
 
     search_result r;
     search_result_init(&r);
-    if (engine_filter[0]) {
+    if (engine_filter[0]) {  // single-engine mode, no tier race
         int64_t t0 = util_steady_ms();
         engines_outcome out;
         engines_outcome_init(&out);
-        engines_search(&out, engine_filter, query, -1);
+        engines_search(&out, engine_filter, query, -1);  // -1: no budget cap
         search_attempt a;
         search_attempt_init(&a);
         apx_str_assign_c(&a.engine, engine_filter);
-        a.tier = 0;
+        a.tier = 0;  // tier 0 marks the single-engine path
         a.ok = out.ok;
         a.results = engines_outcome_count(&out);
         apx_str_assign(&a.engine_info, apx_cstr(&out.engine_info), out.engine_info.len);
         apx_str_assign(&a.reason, apx_cstr(&out.error), out.error.len);
-        a.elapsed_ms = util_steady_ms() - t0;
-        if (r.attempts_n == r.attempts_cap) {
+        a.elapsed_ms = util_steady_ms() - t0;  // measured fetch duration
+        if (r.attempts_n == r.attempts_cap) {  // grow the trace array
             r.attempts_cap = r.attempts_cap ? r.attempts_cap * 2 : 4;
             r.attempts = (search_attempt*)realloc(r.attempts,
                                                   r.attempts_cap * sizeof(search_attempt));
             if (!r.attempts) apx_oom();
         }
-        r.attempts[r.attempts_n++] = a;
-        if (out.ok) {
+        r.attempts[r.attempts_n++] = a;  // record the single attempt
+        if (out.ok) {                    // adopt the results wholesale
             r.ok = true;
             apx_str_assign_c(&r.engine, engine_filter);
             r.tier = 0;
-            r.web = out.web;
+            r.web = out.web;  // steal the array
             r.web_n = out.web_n;
             r.web_cap = out.web_cap;
-            out.web = NULL;
+            out.web = NULL;  // ownership moved to the result
             out.web_n = out.web_cap = 0;
         }
         r.total_elapsed_ms = util_steady_ms() - t0;
         engines_outcome_free(&out);
     } else {
-        search_run(&r, query, tier_timeout, cycles);
+        search_run(&r, query, tier_timeout, cycles);  // the tiered race
     }
 
-    if (!r.ok) {
+    if (!r.ok) {  // nothing won: report the failure
         if (json_out) {
             apx_str j = {0};
             search_result_json(&j, query, &r, limit, false);
@@ -107,7 +115,7 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
             apx_str_free(&j);
         } else {
             fprintf(stderr, "apex: %s\n", r.error.len ? apx_cstr(&r.error) : "no results");
-            if (verbose)
+            if (verbose)  // print the fallback trace
                 for (size_t i = 0; i < r.attempts_n; i++) {
                     const search_attempt* a = &r.attempts[i];
                     fprintf(stderr, "  [%s t%d] %-12s %-28s %s\n", a->ok ? "+" : "-", a->tier,
@@ -115,15 +123,15 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
                 }
         }
         search_result_free(&r);
-        return 1;
+        return 1;  // search failed
     }
 
-    if (json_out) {
+    if (json_out) {  // winner: machine-readable output
         apx_str j = {0};
         search_result_json(&j, query, &r, limit, false);
         printf("%s\n", apx_cstr(&j));
         apx_str_free(&j);
-        if (verbose) {
+        if (verbose) {  // the trace goes to stderr, not the json stream
             for (size_t i = 0; i < r.attempts_n; i++) {
                 const search_attempt* a = &r.attempts[i];
                 fprintf(stderr, "  [%s t%d] %-12s %-28s %s\n", a->ok ? "+" : "-", a->tier,
@@ -135,19 +143,19 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
     }
 
     int n = 0;
-    for (size_t i = 0; i < r.web_n; i++) {
-        if (n++ >= limit) break;
+    for (size_t i = 0; i < r.web_n; i++) {  // winner: plain-text output
+        if (n++ >= limit) break;                // honor the result limit
         printf("%s\n", apx_cstr(&r.web[i].title));
         printf("  %s\n", apx_cstr(&r.web[i].url));
-        if (r.web[i].snippet.len) {
+        if (r.web[i].snippet.len) {  // snippet when the engine gave one
             apx_str trunc = {0};
-            util_utf8_truncate(&trunc, apx_cstr(&r.web[i].snippet), 240);
+            util_utf8_truncate(&trunc, apx_cstr(&r.web[i].snippet), 240);  // keep it short
             printf("  %s\n", apx_cstr(&trunc));
             apx_str_free(&trunc);
         }
-        printf("\n");
+        printf("\n");  // blank line between results
     }
-    if (verbose) {
+    if (verbose) {  // winning engine and the full trace
         fprintf(stderr, "engine: %s (tier %d), %lld ms\n", apx_cstr(&r.engine), r.tier,
                 (long long)r.total_elapsed_ms);
         for (size_t i = 0; i < r.attempts_n; i++) {
@@ -160,10 +168,12 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
     return 0;
 }
 
+// parse options and dispatch: selftest, parse-sample or a web search
 int main(int argc, char** argv) {
     if (argc > 2 && strcmp(argv[1], "--parse-sample") == 0) {
+        // hidden mode: parse a captured engine page to exercise its extractor
         const char* engine = argv[2];
-        const char* file = argc > 3 ? argv[3] : NULL;
+        const char* file = argc > 3 ? argv[3] : NULL;  // reads a saved page
         apx_str body = {0};
         if (file) util_read_file(&body, file);
         engines_outcome out;
@@ -171,85 +181,85 @@ int main(int argc, char** argv) {
         engines_parse_capture(&out, engine, apx_cstr(&body));
         printf("engine=%s ok=%d count=%zu\n", engine, (int)out.ok, engines_outcome_count(&out));
         int n = 0;
-        for (size_t i = 0; i < out.web_n; i++) {
+        for (size_t i = 0; i < out.web_n; i++) {  // dump what was parsed
             apx_str trunc = {0};
-            util_utf8_truncate(&trunc, apx_cstr(&out.web[i].snippet), 100);
+            util_utf8_truncate(&trunc, apx_cstr(&out.web[i].snippet), 100);  // keep it short
             printf("[%d] %s\n    %s\n    %s\n", n++, apx_cstr(&out.web[i].title),
                    apx_cstr(&out.web[i].url), apx_cstr(&trunc));
             apx_str_free(&trunc);
         }
-        int rc = engines_outcome_count(&out) > 0 ? 0 : 1;
+        int rc = engines_outcome_count(&out) > 0 ? 0 : 1;  // rc 1 if nothing parsed
         engines_outcome_free(&out);
         apx_str_free(&body);
         return rc;
     }
 
     apx_str query = {0}, output = {0}, engine = {0};
-    apx_str_assign_c(&output, "plain");
+    apx_str_assign_c(&output, "plain");  // default output format
     bool verbose = false;
-    int tier_timeout = 1000, limit = 20, cycles = 3;
+    int tier_timeout = 1000, limit = 20, cycles = 3;  // cli defaults
 
-    for (int i = 1; i < argc; i++) {
+    for (int i = 1; i < argc; i++) {  // walk the arguments
         const char* a = argv[i];
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             printf("%s", kUsage);
             return 0;
         } else if (strcmp(a, "--selftest") == 0) {
-            return selftest_run_all();
+            return selftest_run_all();  // known-answer tests
         } else if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0) {
-            if (i + 1 >= argc) {
+            if (i + 1 >= argc) {  // value must follow
                 fprintf(stderr, "missing value for --output\n");
                 return 2;
             }
             apx_str_assign_c(&output, argv[++i]);
         } else if (strcmp(a, "-e") == 0 || strcmp(a, "--engine") == 0) {
-            if (i + 1 >= argc) {
+            if (i + 1 >= argc) {  // value must follow
                 fprintf(stderr, "missing value for --engine\n");
                 return 2;
             }
-            apx_str_assign_c(&engine, argv[++i]);
+            apx_str_assign_c(&engine, argv[++i]);  // single-engine mode
         } else if (strcmp(a, "-t") == 0 || strcmp(a, "--tier-timeout") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "missing value for --tier-timeout\n");
                 return 2;
             }
             tier_timeout = atoi(argv[++i]);
-            if (tier_timeout <= 0) tier_timeout = 1000;
+            if (tier_timeout <= 0) tier_timeout = 1000;  // sane default
         } else if (strcmp(a, "-c") == 0 || strcmp(a, "--cycles") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "missing value for --cycles\n");
                 return 2;
             }
             cycles = atoi(argv[++i]);
-            if (cycles <= 0) cycles = 3;
+            if (cycles <= 0) cycles = 3;  // sane default
         } else if (strcmp(a, "-n") == 0 || strcmp(a, "--limit") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "missing value for --limit\n");
                 return 2;
             }
             limit = atoi(argv[++i]);
-            if (limit <= 0) limit = 20;
+            if (limit <= 0) limit = 20;  // sane default
         } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
-            verbose = true;
+            verbose = true;  // show the fallback trace
         } else if (strcmp(a, "--no-color") == 0) {
-            util_g_no_color = true;
+            util_g_no_color = true;  // force colors off
         } else if (a[0] == '-' && a[1] != '\0' && strcmp(a, "-") != 0) {
-            fprintf(stderr, "unknown option: %s\n\n%s", a, kUsage);
+            fprintf(stderr, "unknown option: %s\n\n%s", a, kUsage);  // reject and show help
             return 2;
         } else {
-            if (query.len) apx_str_append_c(&query, " ");
+            if (query.len) apx_str_append_c(&query, " ");  // join words with spaces
             apx_str_append_c(&query, a);
         }
     }
 
     bool json_out = strcmp(apx_cstr(&output), "json") == 0 || strcmp(apx_cstr(&output), "j") == 0;
 
-    if (engine.len) {
+    if (engine.len) {  // validate the -e engine id
         bool known = false;
         size_t n_ids = 0;
         const char* const* ids = engines_ids(&n_ids);
         for (size_t i = 0; i < n_ids; i++)
-            if (strcmp(ids[i], apx_cstr(&engine)) == 0) known = true;
+            if (strcmp(ids[i], apx_cstr(&engine)) == 0) known = true;  // recognized id
         if (!known) {
             fprintf(stderr, "unknown engine '%s' (try: brave, duckduckgo, startpage, mojeek, "
                             "ecosia, yahoo, google, bing)\n",
@@ -257,11 +267,11 @@ int main(int argc, char** argv) {
             apx_str_free(&query);
             apx_str_free(&output);
             apx_str_free(&engine);
-            return 2;
+            return 2;  // usage error
         }
     }
 
-    if (query.len == 0 && engine.len == 0) {
+    if (query.len == 0 && engine.len == 0) {  // nothing to do
         printf("%s", kUsage);
         apx_str_free(&query);
         apx_str_free(&output);
@@ -271,7 +281,7 @@ int main(int argc, char** argv) {
 
     int rc = cmd_search(apx_cstr(&query), apx_cstr(&engine), json_out, verbose, tier_timeout,
                         cycles, limit);
-    apx_str_free(&query);
+    apx_str_free(&query);  // release the option strings
     apx_str_free(&output);
     apx_str_free(&engine);
     return rc;

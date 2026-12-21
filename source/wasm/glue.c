@@ -1,3 +1,8 @@
+// source/wasm/glue.c
+// Implementation of WASM glue for Apex Search
+// https://github.com/is-nobody/apex-search
+// MIT license
+
 #include <emscripten.h>
 #include <emscripten/em_js.h>
 
@@ -14,8 +19,10 @@
 #include "util.h"
 #include "wasm/relay.h"
 
-EM_JS_DEPS(apexw, "$UTF8ToString,$stringToNewUTF8");
+EM_JS_DEPS(apexw, "$UTF8ToString,$stringToNewUTF8");  // js string helpers imported into wasm
 
+// js-side entropy: 16 crypto-random bytes as hex; the browser supplies the
+// randomness so the wasm build needs no host prng
 static EM_JS(char*, apexw_random_hex_impl, (void), {
     var hex = '';
     try {
@@ -32,10 +39,13 @@ static EM_JS(char*, apexw_random_hex_impl, (void), {
     }
 });
 
+// call the js implementation above
 static char* apex_random_hex(void) { return apexw_random_hex_impl(); }
 
+// overridable hook so tests can pin deterministic hex output
 char* (*apex_random_hex_hook)(void) = apex_random_hex;
 
+// forward a spawn-attempt request to the js host hooks
 EM_JS(void, apexw_spawn_attempt_js, (int id, const char* engine, int tier,
                                     const char* query, int budgetMs), {
     var hooks = Module['apexSearchHooks'] || {};
@@ -43,31 +53,37 @@ EM_JS(void, apexw_spawn_attempt_js, (int id, const char* engine, int tier,
         hooks.onSpawnAttempt(id, UTF8ToString(engine), tier, UTF8ToString(query), budgetMs);
 });
 
+// forward a timer arm to the js host hooks
 EM_JS(void, apexw_set_timer_js, (int id, int delayMs), {
     var hooks = Module['apexSearchHooks'] || {};
     if (hooks.onSetTimer) hooks.onSetTimer(id, delayMs);
 });
 
+// forward a timer clear to the js host hooks
 EM_JS(void, apexw_clear_timers_js, (void), {
     var hooks = Module['apexSearchHooks'] || {};
     if (hooks.onClearTimers) hooks.onClearTimers();
 });
 
+// forward the final result json to the js host hooks
 EM_JS(void, apexw_emit_result_js, (const char* json), {
     var hooks = Module['apexSearchHooks'] || {};
     if (hooks.onEmitResult) hooks.onEmitResult(UTF8ToString(json));
 });
 
+// forward one finished attempt json to the js host hooks
 EM_JS(void, apexw_attempt_progress_js, (const char* json), {
     var hooks = Module['apexSearchHooks'] || {};
     if (hooks.onAttemptProgress) hooks.onAttemptProgress(UTF8ToString(json));
 });
 
+// log a debug line to the js console when the host wants it
 EM_JS(void, apexw_log_js, (const char* msg), {
     var hooks = Module['apexSearchHooks'] || {};
     if (hooks.debug) console.log('[apex-wasm]', UTF8ToString(msg));
 });
 
+// relay one http exchange through the js hook, json in and json out
 EM_JS(char*, apexw_relay_http_js, (const char* reqJson), {
     var hooks = Module['apexSearchHooks'] || {};
     if (!hooks.onRelayHttp)
@@ -76,44 +92,51 @@ EM_JS(char*, apexw_relay_http_js, (const char* reqJson), {
     return stringToNewUTF8(typeof resp === 'string' ? resp : JSON.stringify(resp));
 });
 
+// forward the backend spawn callback into its js hook
 static void host_spawn_attempt(void* ud, int attempt_id, const char* engine, int tier,
                                const char* query, int budget_ms) {
-    (void)ud;
+    (void)ud;  // userdata is unused, hooks read module globals
     apexw_spawn_attempt_js(attempt_id, engine, tier, query, budget_ms);
 }
 
+// forward the backend timer arm into its js hook
 static void host_set_timer(void* ud, int timer_id, int64_t delay_ms) {
-    (void)ud;
+    (void)ud;  // userdata is unused, hooks read module globals
     apexw_set_timer_js(timer_id, (int)delay_ms);
 }
 
+// forward the backend timer clear into its js hook
 static void host_clear_timers(void* ud) {
-    (void)ud;
+    (void)ud;  // userdata is unused, hooks read module globals
     apexw_clear_timers_js();
 }
 
+// forward the backend result emission into its js hook
 static void host_emit_result(void* ud, const char* json) {
-    (void)ud;
+    (void)ud;  // userdata is unused, hooks read module globals
     apexw_emit_result_js(json);
 }
 
+// forward the backend attempt progress into its js hook
 static void host_attempt_progress(void* ud, const char* json) {
-    (void)ud;
+    (void)ud;  // userdata is unused, hooks read module globals
     apexw_attempt_progress_js(json);
 }
 
+// the backend vtable the runner uses: every callback lands in a js hook
 static search_runner_backend g_backend = {
-    NULL,
-    host_spawn_attempt,
-    host_set_timer,
-    host_clear_timers,
-    host_emit_result,
-    host_attempt_progress,
+    NULL,                   // userdata, none needed
+    host_spawn_attempt,     // start one engine attempt
+    host_set_timer,         // arm the tier window timer
+    host_clear_timers,      // drop every armed timer
+    host_emit_result,       // deliver the final result json
+    host_attempt_progress,  // stream one finished attempt
 };
 
-static search_runner g_runner;
-static bool g_runner_ready = false;
+static search_runner g_runner;       // the single runner instance
+static bool g_runner_ready = false;  // init-once guard for the runner
 
+// lazily construct the runner the first time js calls in
 static void ensure_runner_init(void) {
     if (!g_runner_ready) {
         search_runner_init(&g_runner, &g_backend);
@@ -121,14 +144,16 @@ static void ensure_runner_init(void) {
     }
 }
 
+// copy n bytes into a fresh null-terminated c string
 static char* dup_cstring(const char* s, size_t n) {
-    char* p = (char*)malloc(n + 1);
+    char* p = (char*)malloc(n + 1);  // room for the terminator
     if (!p) return NULL;
     memcpy(p, s, n);
-    p[n] = '\0';
+    p[n] = '\0';  // terminate the copy
     return p;
 }
 
+// serialize an engines outcome plus timing as json for the js host
 static void outcome_json(apx_str* j, const engines_outcome* out, int64_t elapsed_ms) {
     apx_str_clear(j);
     apx_str_append_c(j, "{\"ok\":");
@@ -138,35 +163,38 @@ static void outcome_json(apx_str* j, const engines_outcome* out, int64_t elapsed
     apx_str_append_c(j, ",\"timeout\":");
     apx_str_append_c(j, out->timeout ? "true" : "false");
     apx_str_append_c(j, ",\"error\":\"");
-    json_escape(j, apx_cstr(&out->error));
+    json_escape(j, apx_cstr(&out->error));  // escaped error text
     apx_str_append_c(j, "\",\"engine_info\":\"");
-    json_escape(j, apx_cstr(&out->engine_info));
+    json_escape(j, apx_cstr(&out->engine_info));  // engine details
     apx_str_append_c(j, "\",\"elapsed_ms\":");
-    apx_str_append_int(j, (long long)elapsed_ms);
+    apx_str_append_int(j, (long long)elapsed_ms);  // measured duration
     apx_str_append_c(j, ",\"results\":[");
-    for (size_t i = 0; i < out->web_n; i++) {
-        if (i) apx_str_append_ch(j, ',');
+    for (size_t i = 0; i < out->web_n; i++) {  // one object per web result
+        if (i) apx_str_append_ch(j, ',');          // comma between items
         apx_str_append_c(j, "{\"title\":\"");
-        json_escape(j, apx_cstr(&out->web[i].title));
+        json_escape(j, apx_cstr(&out->web[i].title));  // result title
         apx_str_append_c(j, "\",\"url\":\"");
-        json_escape(j, apx_cstr(&out->web[i].url));
+        json_escape(j, apx_cstr(&out->web[i].url));  // result url
         apx_str_append_c(j, "\",\"display_url\":\"");
-        json_escape(j, apx_cstr(&out->web[i].display_url));
+        json_escape(j, apx_cstr(&out->web[i].display_url));  // display url
         apx_str_append_c(j, "\",\"description\":\"");
-        json_escape(j, apx_cstr(&out->web[i].snippet));
+        json_escape(j, apx_cstr(&out->web[i].snippet));  // snippet
         apx_str_append_c(j, "\"}");
     }
     apx_str_append_c(j, "]}");
 }
 
+// read a boolean json field, defaulting to false when absent
 static bool json_bool_field(const json_value* v, const char* k) {
     const json_value* f = json_get(v, k);
     return json_is_bool(f) && f->boolean;
 }
 
+// parse the json an attempt produced on the js side back into an engines
+// outcome; returns false when the payload is not an object
 static bool parse_outcome(const char* json, engines_outcome* out, int64_t* elapsed_ms) {
     json_value* v = json_parse(json, 64);
-    if (!json_is_object(v)) {
+    if (!json_is_object(v)) {  // not the expected envelope
         json_value_free(v);
         return false;
     }
@@ -179,21 +207,21 @@ static bool parse_outcome(const char* json, engines_outcome* out, int64_t* elaps
     apx_str_assign(&out->engine_info, info ? json_as_string(info) : "",
                    info ? strlen(json_as_string(info)) : 0);
     const json_value* em = json_get(v, "elapsed_ms");
-    *elapsed_ms = em ? (int64_t)json_as_number(em, 0) : 0;
+    *elapsed_ms = em ? (int64_t)json_as_number(em, 0) : 0;  // measured duration
     const json_value* rs = json_get(v, "results");
-    if (json_is_array(rs)) {
+    if (json_is_array(rs)) {  // rebuild each web result
         for (size_t i = 0; i < json_size(rs); i++) {
             const json_value* r = json_at(rs, i);
-            if (!r) continue;
+            if (!r) continue;  // holes are tolerated
             apx_str title = {0}, url = {0}, display = {0}, snippet = {0};
             const json_value* f;
-            f = json_get(r, "title");
+            f = json_get(r, "title");  // result fields, empty when missing
             apx_str_assign_c(&title, f ? json_as_string(f) : "");
-            f = json_get(r, "url");
+            f = json_get(r, "url");  // result fields, empty when missing
             apx_str_assign_c(&url, f ? json_as_string(f) : "");
-            f = json_get(r, "display_url");
+            f = json_get(r, "display_url");  // result fields, empty when missing
             apx_str_assign_c(&display, f ? json_as_string(f) : "");
-            f = json_get(r, "description");
+            f = json_get(r, "description");  // result fields, empty when missing
             apx_str_assign_c(&snippet, f ? json_as_string(f) : "");
             engines_outcome_push_web(out, title, url, display, snippet);
         }
@@ -202,14 +230,18 @@ static bool parse_outcome(const char* json, engines_outcome* out, int64_t* elaps
     return true;
 }
 
+// relay one raw http exchange through the js host: wrap the request in a
+// json envelope with a base64 body, invoke the hook and decode the raw
+// response; false and err are returned when the exchange fails
 bool wasm_relay_exchange(const char* scheme, const char* host, const char* port,
                          const char* request, size_t request_len, apx_str* raw_out,
                          int64_t deadline, apx_str* err) {
-    int timeout_ms = 30000;
-    if (deadline >= 0) {
+    int timeout_ms = 30000;  // default relay timeout
+    if (deadline >= 0) {     // clamp to the remaining deadline
         int64_t left = deadline - util_steady_ms();
         timeout_ms = (int)(left < 1 ? 1 : (left > 30000 ? 30000 : left));
     }
+    // request envelope: scheme, host, port, timeout and base64 body
     apx_str req = {0};
     apx_str_append_c(&req, "{\"scheme\":\"");
     json_escape(&req, scheme);
@@ -220,9 +252,10 @@ bool wasm_relay_exchange(const char* scheme, const char* host, const char* port,
     apx_str_append_c(&req, "\",\"timeout_ms\":");
     apx_str_append_int(&req, timeout_ms);
     apx_str_append_c(&req, ",\"request_b64\":\"");
-    util_base64_encode(&req, request, request_len);
+    util_base64_encode(&req, request, request_len);  // request body as base64
     apx_str_append_c(&req, "\"}");
 
+    // debug line so the host can trace relayed exchanges
     apx_str log = {0};
     apx_str_append_c(&log, "relay ");
     apx_str_append_c(&log, scheme);
@@ -238,55 +271,58 @@ bool wasm_relay_exchange(const char* scheme, const char* host, const char* port,
     apexw_log_js(apx_cstr(&log));
     apx_str_free(&log);
 
-    char* resp_ptr = apexw_relay_http_js(apx_cstr(&req));
+    char* resp_ptr = apexw_relay_http_js(apx_cstr(&req));  // call the js hook
     apx_str_free(&req);
     if (!resp_ptr) {
-        apx_str_assign_c(err, "relay: no response");
+        apx_str_assign_c(err, "relay: no response");  // hook missing or crashed
         return false;
     }
 
     json_value* v = json_parse(resp_ptr, 64);
-    if (!json_is_object(v)) {
+    if (!json_is_object(v)) {  // not the expected envelope
         json_value_free(v);
         free(resp_ptr);
         apx_str_assign_c(err, "relay: bad envelope");
         return false;
     }
     bool ok = json_bool_field(v, "ok");
-    if (!ok) {
+    if (!ok) {  // the host-side exchange failed
         const json_value* e = json_get(v, "error");
         apx_str_assign_c(err, e ? json_as_string(e) : "relay: exchange failed");
-        if (err->len == 0) apx_str_assign_c(err, "relay: exchange failed");
+        if (err->len == 0) apx_str_assign_c(err, "relay: exchange failed");  // empty error text
         json_value_free(v);
         free(resp_ptr);
         return false;
     }
-    const json_value* raw = json_get(v, "raw_b64");
+    const json_value* raw = json_get(v, "raw_b64");  // the raw response body
     apx_str_clear(raw_out);
-    util_base64_decode(raw_out, raw ? json_as_string(raw) : "", false);
+    util_base64_decode(raw_out, raw ? json_as_string(raw) : "", false);  // decode base64 body
     json_value_free(v);
-    free(resp_ptr);
+    free(resp_ptr);  // js-allocated string, freed here
     return true;
 }
 
+// begin a search from js; attempts come back via the host hooks
 int apex_search_start(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
-    if (!query || !*query) return -1;
+    if (!query || !*query) return -1;  // reject empty queries
     ensure_runner_init();
     search_runner_start(&g_runner, query, tier_timeout_ms, max_cycles, limit, util_steady_ms());
     return 0;
 }
 
+// deliver an armed timer tick from js
 void apex_search_timer(int timer_id) {
     ensure_runner_init();
     search_runner_on_timer(&g_runner, timer_id, util_steady_ms());
 }
 
+// deliver a finished attempt outcome from js
 int apex_search_attempt_done(int attempt_id, const char* outcome_json) {
-    if (!outcome_json) return -1;
+    if (!outcome_json) return -1;  // the payload is required
     engines_outcome out;
     engines_outcome_init(&out);
     int64_t elapsed_ms = 0;
-    if (!parse_outcome(outcome_json, &out, &elapsed_ms)) {
+    if (!parse_outcome(outcome_json, &out, &elapsed_ms)) {  // malformed payload
         engines_outcome_free(&out);
         return -2;
     }
@@ -296,13 +332,15 @@ int apex_search_attempt_done(int attempt_id, const char* outcome_json) {
     return 0;
 }
 
+// abort the running search from js
 void apex_search_cancel(void) {
     ensure_runner_init();
     search_runner_cancel(&g_runner, util_steady_ms());
 }
 
+// run one engine attempt synchronously and return its json; js frees it
 char* apex_attempt_run(const char* engine, const char* query, int budget_ms) {
-    if (!engine || !query) {
+    if (!engine || !query) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
     }
@@ -313,13 +351,14 @@ char* apex_attempt_run(const char* engine, const char* query, int budget_ms) {
     apx_str j = {0};
     outcome_json(&j, &out, util_steady_ms() - t0);
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
     apx_str_free(&j);
     return result;
 }
 
+// parse a captured engine page and return its json; js frees it
 char* apex_parse_capture(const char* engine, const char* body) {
-    if (!engine || !body) {
+    if (!engine || !body) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
     }
@@ -327,15 +366,18 @@ char* apex_parse_capture(const char* engine, const char* body) {
     engines_outcome_init(&out);
     engines_parse_capture(&out, engine, body);
     apx_str j = {0};
-    outcome_json(&j, &out, 0);
+    outcome_json(&j, &out, 0);  // no timing for a pure parse
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
     apx_str_free(&j);
     return result;
 }
 
+// run the known-answer test suite from js
 int apex_selftest(void) { return selftest_run_all(); }
 
+// version banner for the wasm build
 const char* apex_version(void) { return "apex-search wasm (engine parity with native build)"; }
 
+// free a string the wasm side returned to js
 void apex_free(void* p) { free(p); }

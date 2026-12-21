@@ -1,4 +1,12 @@
+// source/hpack_tables.inc
+// Implementation of HPACK tables for Apex Search
+// https://github.com/is-nobody/apex-search
+// MIT license
+
+// static hpack table entry as defined in rfc 7541 appendix a
 typedef struct HpackStaticEntry { const char* name; const char* value; } HpackStaticEntry;
+
+// hpack static table, index 1..61; indexes are off by one vs the array here
 static const HpackStaticEntry kHpackStatic[61] = {
     {":authority", ""},
     {":method", "GET"},
@@ -63,6 +71,7 @@ static const HpackStaticEntry kHpackStatic[61] = {
     {"www-authenticate", ""},
 };
 
+// huffman code words per symbol (0..256, symbol 256 is end-of-string)
 static const uint32_t kHuffCode[257] = {
     0x1ff8, 0x7fffd8, 0xfffffe2, 0xfffffe3, 0xfffffe4, 0xfffffe5, 0xfffffe6, 0xfffffe7,
     0xfffffe8, 0xffffea, 0x3ffffffc, 0xfffffe9, 0xfffffea, 0x3ffffffd, 0xfffffeb, 0xfffffec,
@@ -98,6 +107,7 @@ static const uint32_t kHuffCode[257] = {
     0x7ffffeb, 0xffffffe, 0x7ffffec, 0x7ffffed, 0x7ffffee, 0x7ffffef, 0x7fffff0, 0x3ffffee,
     0x3fffffff,
 };
+// bit lengths of the huffman code words above, parallel array
 static const uint8_t kHuffLen[257] = {
     13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28,
     28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 28,
