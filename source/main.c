@@ -21,6 +21,7 @@ static const char* const kUsage =
     "Usage:\n"
     "  apex QUERY [options]              search the web\n"
     "  apex QUERY --images               search images instead of the web\n"
+    "  apex QUERY --videos               search videos instead of the web\n"
     "  apex --selftest                    run known-answer tests\n"
     "\n"
     "Options:\n"
@@ -34,9 +35,11 @@ static const char* const kUsage =
     "                                    qwant, lilo, yandex, yep)\n"
     "  -i, --images                       search images (engines without an image\n"
     "                                    flow are skipped; mojeek and yep never run)\n"
+    "  -V, --videos                       search videos (engines without a video\n"
+    "                                    flow are skipped; mojeek and yep never run)\n"
     "  -v, --verbose                     show the tier fallback trace\n"
     "  -n, --limit N                     print at most N results (default: 20;\n"
-    "                                    images cap at 25 per engine)\n"
+    "                                    images and videos cap at 25 per engine)\n"
     "  -h, --help                        this help\n"
     "\n"
     "Privacy posture (both CLI and WASM builds):\n"
@@ -111,6 +114,11 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
             r.images_cap = out.images_cap;
             out.images = NULL;
             out.images_n = out.images_cap = 0;
+            r.videos = out.videos;  // steal the video array too
+            r.videos_n = out.videos_n;
+            r.videos_cap = out.videos_cap;
+            out.videos = NULL;
+            out.videos_n = out.videos_cap = 0;
         }
         r.total_elapsed_ms = util_steady_ms() - t0;
         engines_outcome_free(&out);
@@ -166,6 +174,20 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
             }
             printf("\n");  // blank line between images
         }
+    } else if (r.kind == ENGINES_VIDEOS) {  // plain-text video output
+        for (size_t i = 0; i < r.videos_n; i++) {
+            if (n++ >= limit) break;            // honor the result limit
+            printf("%s\n", apx_cstr(&r.videos[i].title));
+            printf("  %s\n", apx_cstr(&r.videos[i].video_url));
+            if (r.videos[i].page_url.len)       // watch page when known
+                printf("  %s\n", apx_cstr(&r.videos[i].page_url));
+            if (r.videos[i].duration.len)       // playing time when known
+                printf("  %s\n", apx_cstr(&r.videos[i].duration));
+            if (r.videos[i].publisher.len) {    // channel when known
+                printf("  %s\n", apx_cstr(&r.videos[i].publisher));
+            }
+            printf("\n");  // blank line between videos
+        }
     } else {
         for (size_t i = 0; i < r.web_n; i++) {  // winner: plain-text output
             if (n++ >= limit) break;                // honor the result limit
@@ -200,10 +222,14 @@ int main(int argc, char** argv) {
         const char* engine = argv[2];
         const char* file = argc > 3 ? argv[3] : NULL;  // reads a saved page
         bool images = false;                       // --images before the path
+        bool videos = false;                       // --videos before the path
         int argn = 3;                              // first optional argument
         while (argn < argc && argv[argn][0] == '-') {
             if (strcmp(argv[argn], "-i") == 0 || strcmp(argv[argn], "--images") == 0) {
                 images = true;                     // parse an image capture
+                argn++;
+            } else if (strcmp(argv[argn], "-V") == 0 || strcmp(argv[argn], "--videos") == 0) {
+                videos = true;                     // parse a video capture
                 argn++;
             } else {
                 break;                            // not our flag: treat as path
@@ -214,7 +240,8 @@ int main(int argc, char** argv) {
         if (file) util_read_file(&body, file);
         engines_outcome out;
         engines_outcome_init(&out);
-        engines_parse_capture(&out, engine, images ? ENGINES_IMAGES : ENGINES_WEB,
+        engines_parse_capture(&out, engine,
+                              videos ? ENGINES_VIDEOS : (images ? ENGINES_IMAGES : ENGINES_WEB),
                               apx_cstr(&body));
         printf("engine=%s ok=%d count=%zu\n", engine, (int)out.ok,
                engines_outcome_count(&out));
@@ -224,6 +251,13 @@ int main(int argc, char** argv) {
                 printf("[%d] %s\n    %s\n    %s\n    %dx%d\n", n++, apx_cstr(&out.images[i].title),
                        apx_cstr(&out.images[i].image_url), apx_cstr(&out.images[i].page_url),
                        out.images[i].width, out.images[i].height);
+            }
+        } else if (out.kind == ENGINES_VIDEOS) {   // dump the videos parsed
+            for (size_t i = 0; i < out.videos_n; i++) {
+                printf("[%d] %s\n    %s\n    %s\n    %s\n    %s\n", n++,
+                       apx_cstr(&out.videos[i].title), apx_cstr(&out.videos[i].video_url),
+                       apx_cstr(&out.videos[i].page_url), apx_cstr(&out.videos[i].duration),
+                       apx_cstr(&out.videos[i].publisher));
             }
         } else {
             for (size_t i = 0; i < out.web_n; i++) {
@@ -242,7 +276,7 @@ int main(int argc, char** argv) {
 
     apx_str query = {0}, output = {0}, engine = {0};
     apx_str_assign_c(&output, "plain");  // default output format
-    bool verbose = false, images = false;
+    bool verbose = false, images = false, videos = false;
     int tier_timeout = 1000, limit = 20, cycles = 3;  // cli defaults
 
     for (int i = 1; i < argc; i++) {  // walk the arguments
@@ -287,6 +321,8 @@ int main(int argc, char** argv) {
             if (limit <= 0) limit = 20;  // sane default
         } else if (strcmp(a, "-i") == 0 || strcmp(a, "--images") == 0) {
             images = true;  // search images instead of the web
+        } else if (strcmp(a, "-V") == 0 || strcmp(a, "--videos") == 0) {
+            videos = true;  // search videos instead of the web
         } else if (strcmp(a, "-v") == 0 || strcmp(a, "--verbose") == 0) {
             verbose = true;  // show the fallback trace
         } else if (strcmp(a, "--no-color") == 0) {
@@ -310,11 +346,13 @@ int main(int argc, char** argv) {
             if (strcmp(ids[i], apx_cstr(&engine)) == 0) known = true;  // recognized id
         if (known && images && !engines_supports_images(apx_cstr(&engine)))
             known = false;  // engine has no image flow
+        if (known && videos && !engines_supports_videos(apx_cstr(&engine)))
+            known = false;  // engine has no video flow
         if (!known) {
-            if (images)
-                fprintf(stderr, "unknown image engine '%s' (try: brave, duckduckgo, "
+            if (images || videos)
+                fprintf(stderr, "unknown %s engine '%s' (try: brave, duckduckgo, "
                                 "startpage, qwant, ecosia, lilo, google, bing, yandex, yahoo)\n",
-                        apx_cstr(&engine));
+                        images ? "image" : "video", apx_cstr(&engine));
             else
                 fprintf(stderr, "unknown engine '%s' (try: brave, duckduckgo, startpage, mojeek, "
                                 "ecosia, yahoo, google, bing, qwant, lilo, yandex, yep)\n",
@@ -334,8 +372,9 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    engines_kind kind = videos ? ENGINES_VIDEOS : (images ? ENGINES_IMAGES : ENGINES_WEB);
     int rc = cmd_search(apx_cstr(&query), apx_cstr(&engine), json_out, verbose, tier_timeout,
-                        cycles, limit, images ? ENGINES_IMAGES : ENGINES_WEB);
+                        cycles, limit, kind);
     apx_str_free(&query);  // release the option strings
     apx_str_free(&output);
     apx_str_free(&engine);

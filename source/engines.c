@@ -34,10 +34,25 @@ void engines_image_result_init(engines_image_result* r) {
 
 // frees all strings owned by an image result
 void engines_image_result_free(engines_image_result* r) {
-    apx_str_free(&r->title);                    // free title
+    apx_str_free(&r->title);                     // free title
     apx_str_free(&r->image_url);               // free image url
     apx_str_free(&r->thumb_url);               // free thumb url
     apx_str_free(&r->page_url);                // free page url
+}
+
+// resets a video result to an empty state
+void engines_video_result_init(engines_video_result* r) {
+    memset(r, 0, sizeof *r);                    // zero all fields
+}
+
+// frees all strings owned by a video result
+void engines_video_result_free(engines_video_result* r) {
+    apx_str_free(&r->title);                    // free title
+    apx_str_free(&r->video_url);               // free video url
+    apx_str_free(&r->thumb_url);               // free thumb url
+    apx_str_free(&r->page_url);                // free page url
+    apx_str_free(&r->duration);                // free duration text
+    apx_str_free(&r->publisher);               // free publisher text
 }
 
 // resets an outcome to an empty state
@@ -45,7 +60,7 @@ void engines_outcome_init(engines_outcome* o) {
     memset(o, 0, sizeof *o);                    // zero all fields
 }
 
-// frees an outcome and both its result arrays
+// frees an outcome and all three of its result arrays
 void engines_outcome_free(engines_outcome* o) {
     apx_str_free(&o->error);                   // free error string
     apx_str_free(&o->engine_info);             // free info string
@@ -57,9 +72,13 @@ void engines_outcome_free(engines_outcome* o) {
     free(o->images);                            // free the image result array
     o->images = NULL;                           // clear array pointer
     o->images_n = o->images_cap = 0;            // reset count and capacity
+    for (size_t i = 0; i < o->videos_n; i++) engines_video_result_free(&o->videos[i]);  // each video
+    free(o->videos);                            // free the video result array
+    o->videos = NULL;                           // clear array pointer
+    o->videos_n = o->videos_cap = 0;            // reset count and capacity
 }
 
-// deep-copies an outcome, duplicating every web and image result
+// deep-copies an outcome, duplicating every web, image and video result
 void engines_outcome_copy(engines_outcome* dst, const engines_outcome* src) {
     engines_outcome_init(dst);                  // start from empty
     dst->ok = src->ok;                          // copy status flags
@@ -99,11 +118,32 @@ void engines_outcome_copy(engines_outcome* dst, const engines_outcome* src) {
         }
         dst->images[dst->images_n++] = r;       // store the clone
     }
+    for (size_t i = 0; i < src->videos_n; i++) {  // clone each video result
+        engines_video_result r;
+        engines_video_result_init(&r);
+        apx_str_assign(&r.title, apx_cstr(&src->videos[i].title), src->videos[i].title.len);
+        apx_str_assign(&r.video_url, apx_cstr(&src->videos[i].video_url), src->videos[i].video_url.len);
+        apx_str_assign(&r.thumb_url, apx_cstr(&src->videos[i].thumb_url), src->videos[i].thumb_url.len);
+        apx_str_assign(&r.page_url, apx_cstr(&src->videos[i].page_url), src->videos[i].page_url.len);
+        apx_str_assign(&r.duration, apx_cstr(&src->videos[i].duration), src->videos[i].duration.len);
+        apx_str_assign(&r.publisher, apx_cstr(&src->videos[i].publisher), src->videos[i].publisher.len);
+        r.width = src->videos[i].width;
+        r.height = src->videos[i].height;
+        if (dst->videos_n == dst->videos_cap) {  // array full: grow
+            dst->videos_cap = dst->videos_cap ? dst->videos_cap * 2 : 8;  // double capacity
+            dst->videos = (engines_video_result*)realloc(dst->videos,
+                                                        dst->videos_cap * sizeof(engines_video_result));
+            if (!dst->videos) apx_oom();       // abort on OOM
+        }
+        dst->videos[dst->videos_n++] = r;       // store the clone
+    }
 }
 
 // returns the number of results the outcome kind carries
 size_t engines_outcome_count(const engines_outcome* o) {
-    return o->kind == ENGINES_IMAGES ? o->images_n : o->web_n;  // kind-relevant count
+    if (o->kind == ENGINES_IMAGES) return o->images_n;    // image count
+    if (o->kind == ENGINES_VIDEOS) return o->videos_n;    // video count
+    return o->web_n;                                       // web count
 }
 
 // appends a web result, growing the array geometrically
@@ -135,6 +175,27 @@ void engines_outcome_push_image(engines_outcome* o, apx_str title, apx_str image
     r->image_url = image_url;                   // transfer image url
     r->thumb_url = thumb_url;                  // transfer thumb url
     r->page_url = page_url;                     // transfer page url
+    r->width = width;                           // pixel width, 0 when unknown
+    r->height = height;                         // pixel height, 0 when unknown
+}
+
+// appends a video result, growing the array geometrically
+void engines_outcome_push_video(engines_outcome* o, apx_str title, apx_str video_url,
+                                apx_str thumb_url, apx_str page_url, apx_str duration,
+                                apx_str publisher, int width, int height) {
+    if (o->videos_n == o->videos_cap) {         // array full: grow
+        o->videos_cap = o->videos_cap ? o->videos_cap * 2 : 8;  // double capacity, start at 8
+        o->videos = (engines_video_result*)realloc(o->videos,
+                                                   o->videos_cap * sizeof(engines_video_result));
+        if (!o->videos) apx_oom();               // abort on OOM
+    }
+    engines_video_result* r = &o->videos[o->videos_n++];  // take the next slot
+    r->title = title;                           // transfer title
+    r->video_url = video_url;                   // transfer video url
+    r->thumb_url = thumb_url;                   // transfer thumb url
+    r->page_url = page_url;                     // transfer page url
+    r->duration = duration;                     // transfer duration text
+    r->publisher = publisher;                   // transfer publisher text
     r->width = width;                           // pixel width, 0 when unknown
     r->height = height;                         // pixel height, 0 when unknown
 }
@@ -2100,15 +2161,6 @@ static void yep_web(engines_outcome* out, const char* query, int timeout_ms) {
     identity_persona_free(&persona);
 }
 
-// ---------------------------------------------------------------------------
-// image search flows
-//
-// ten of the twelve engines also serve image results; mojeek (usable but
-// very thin image coverage) and yep (no image endpoint) stay web-only. every
-// image flow fills the images array of an engines_outcome whose kind is
-// ENGINES_IMAGES, caps at K_IMAGE_CAP results and leaves web empty.
-// ---------------------------------------------------------------------------
-
 // per-engine image cap: "first 25, or everything when fewer were returned"
 #define K_IMAGE_CAP 25
 
@@ -3249,6 +3301,1106 @@ static void ecosia_images(engines_outcome* out, const char* query, int timeout_m
     identity_persona_free(&persona);
 }
 
+// per-engine video cap: "first 25, or everything when fewer were returned"
+#define K_VIDEO_CAP 25
+
+// parses "h:mm:ss", "mm:ss" or "ss" clock text into seconds, -1 when malformed
+static int parse_clock(const char* s) {
+    if (!s || !s[0]) return -1;                  // nothing to parse
+    int parts[4];                                // up to h, m, m, s digits groups
+    int n = 0;                                   // groups seen so far
+    const char* p = s;
+    while (*p && n < 4) {                        // split on colons
+        if (!(*p >= '0' && *p <= '9')) return -1;  // clock text is digits only
+        long v = 0;                              // this group's value
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (*p - '0');
+            if (v > 100000) return -1;           // absurd group: reject
+            p++;
+            digits++;
+        }
+        if (digits > 4) return -1;               // group too wide: reject
+        parts[n++] = (int)v;                     // store the group
+        if (*p == ':') {                         // separator to the next group
+            p++;
+            continue;
+        }
+        break;                                   // clock text ends here
+    }
+    if (*p) return -1;                           // trailing junk: reject
+    if (n == 0) return -1;                       // no digits at all
+    if (n == 1) return parts[0] < 36000 ? parts[0] : -1;         // "ss" or "mmm"
+    if (n == 2) return parts[0] < 600 && parts[1] < 60 ? parts[0] * 60 + parts[1] : -1;  // "m:ss"
+    if (n == 3) return parts[0] < 100 && parts[1] < 60 && parts[2] < 60
+                    ? parts[0] * 3600 + parts[1] * 60 + parts[2] : -1;                     // "h:mm:ss"
+    return -1;                                   // four groups never appear
+}
+
+// formats a second count as "h:mm:ss" (or "mm:ss" under an hour) clock text
+static void format_clock(apx_str* out, int seconds) {
+    if (seconds < 0) {                           // unknown duration stays empty
+        apx_str_clear(out);
+        return;
+    }
+    char buf[32];
+    if (seconds >= 3600)
+        snprintf(buf, sizeof buf, "%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60,
+                 seconds % 60);
+    else
+        snprintf(buf, sizeof buf, "%d:%02d", seconds / 60, seconds % 60);
+    apx_str_clear(out);
+    apx_str_assign_c(out, buf);                  // store the clock text
+}
+
+// pushes one video when the required urls are present; width/height may stay
+// zero. the caller keeps ownership of every field the push did not adopt
+static void push_video(engines_outcome* out, apx_str* title, apx_str* video, apx_str* thumb,
+                       apx_str* page, apx_str* duration, apx_str* publisher, int width, int height) {
+    if (video->len == 0 && page->len == 0) return;  // need a target of some kind
+    if (video->len == 0) apx_str_assign(video, apx_cstr(page), page->len);  // page as video
+    if (thumb->len == 0) {                       // placeholder poster tile
+        apx_str_assign_c(thumb, "data:,");       // decodable but blank
+    }
+    if (title->len > 300) {                      // trim absurdly long titles
+        apx_str trunc = {0};
+        util_utf8_truncate(&trunc, apx_cstr(title), 300);
+        apx_str_free(title);
+        *title = trunc;
+    }
+    engines_outcome_push_video(out, *title, *video, *thumb, *page, *duration, *publisher,
+                               width, height);
+    *title = (apx_str){0};                      // ownership moved to the array
+    *video = (apx_str){0};
+    *thumb = (apx_str){0};
+    *page = (apx_str){0};
+    *duration = (apx_str){0};
+    *publisher = (apx_str){0};
+}
+
+// classifies the outcome of a video flow: ok with results, or a classified
+// error (transport text, timeout, bot wall, http status, nothing parsed)
+static void finish_video_outcome(engines_outcome* out, const http_response* r) {
+    if (out->videos_n > 0) {                     // results were parsed
+        out->ok = true;
+        apx_str_clear(&out->error);
+        out->timeout = false;
+        out->blocked = false;
+        return;
+    }
+    if (out->error.len) return;                  // first error already recorded
+    if (out->timeout) {
+        apx_str_assign_c(&out->error, "timeout");
+        return;
+    }
+    if (r && (r->status == 403 || r->status == 429 || r->status == 503 ||
+             (r->body.len && looks_blocked(r)))) {
+        out->blocked = true;                     // bot wall detected
+        apx_str_assign_c(&out->error, "blocked page");
+        return;
+    }
+    if (r && r->status && r->status != 200) {
+        char buf[64];
+        snprintf(buf, sizeof buf, "http status %d", r->status);
+        apx_str_assign_c(&out->error, buf);
+        return;
+    }
+    apx_str_assign_c(&out->error, "no results parsed");
+}
+
+// builds a bing video search url
+static void bing_videos_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://www.bing.com/videos/search?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&mkt=en-US&setlang=en-US&cc=US");
+    apx_str_free(&enc);
+}
+
+// parses bing video tiles: every div.vrhdata carries a vrhm attribute with a
+// json payload holding murl (video), pgurl (page), smturl (poster), du
+// (duration) and vt (title); channel/publisher arrive as crtnamemore text
+static void bing_videos_parse(const html_document* doc, const http_response* resp,
+                              const char* base, engines_outcome* out) {
+    (void)resp;
+    (void)base;                                 // vrhm urls are absolute
+    html_node** divs = NULL;
+    size_t divs_n = 0;
+    html_node_select(&doc->root, "div", "vrhdata", &divs, &divs_n);  // video tiles
+    for (size_t i = 0; i < divs_n && out->videos_n < K_VIDEO_CAP; i++) {
+        html_node* div = divs[i];
+        const char* m = html_node_attr(div, "vrhm");  // json payload in the attribute
+        if (!m || !m[0]) continue;              // tile without metadata
+        json_value* v = json_parse(m, 32);
+        const char* murl = json_as_string(json_get(v, "murl"));  // video target
+        const char* pgurl = json_as_string(json_get(v, "pgurl"));  // hosting page
+        const char* smturl = json_as_string(json_get(v, "smturl"));  // poster
+        const char* du = json_as_string(json_get(v, "du"));    // "mm:ss" duration
+        const char* vt = json_as_string(json_get(v, "vt"));    // tile title
+        apx_str title = {0}, video = {0}, thumb = {0}, page = {0}, dur = {0}, pub = {0};
+        if (util_starts_with(murl, "http")) {
+            apx_str_assign_c(&video, murl);    // video url
+            if (util_starts_with(pgurl, "http")) apx_str_assign_c(&page, pgurl);
+            if (util_starts_with(smturl, "http")) apx_str_assign_c(&thumb, smturl);
+            if (du && du[0]) apx_str_assign_c(&dur, du);  // clock text as-is
+            if (vt && vt[0]) apx_str_assign_c(&title, vt);
+            if (title.len == 0) text_of(&title, div);  // last resort: tile text
+            // crtnamemore reads "More <channel> videos": strip the words
+            const char* more = json_as_string(json_get(v, "crtnamemore"));
+            if (more && more[0]) {
+                apx_str p = {0};
+                apx_str_assign_c(&p, more);
+                util_replace_all(&p, "More ", "");
+                util_replace_all(&p, " videos", "");
+                if (p.len) {
+                    apx_str_free(&pub);
+                    pub = p;
+                } else {
+                    apx_str_free(&p);
+                }
+            }
+            push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+        }
+        apx_str_free(&title);                   // not moved when skipped
+        apx_str_free(&video);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        apx_str_free(&dur);
+        apx_str_free(&pub);
+        json_value_free(v);
+    }
+    free(divs);
+}
+
+// builds a google video search url
+static void google_videos_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://www.google.com/search?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&tbm=vid&safe=active");
+    apx_str_free(&enc);
+}
+
+// parses google video results: like the image flow, from anchors whose href
+// carries a /url? redirect; the poster img, the title h3, the play-time text
+// and the source line live in the surrounding result block
+static void google_videos_parse(const html_document* doc, const http_response* resp,
+                                const char* base, engines_outcome* out) {
+    (void)resp;
+    (void)base;                                 // /url? params are absolute
+    html_node** as = NULL;
+    size_t as_n = 0;
+    html_node_select(&doc->root, "a", NULL, &as, &as_n);  // every anchor
+    for (size_t i = 0; i < as_n && out->videos_n < K_VIDEO_CAP; i++) {
+        html_node* a = as[i];
+        const char* href = html_node_attr(a, "href");  // anchor target
+        if (!href || !util_starts_with(href, "/url?")) continue;  // not a redirect link
+        apx_str video = {0}, page = {0}, thumb = {0}, title = {0}, dur = {0}, pub = {0};
+        url_get_param(&video, href, "url");     // wrapped destination
+        if (!util_starts_with(apx_cstr(&video), "http")) {  // some layouts keep q=
+            apx_str_free(&video);
+            url_get_param(&video, href, "q");
+        }
+        if (!util_starts_with(apx_cstr(&video), "http")) {  // still nothing usable
+            apx_str_free(&video);
+            continue;
+        }
+        {
+            apx_str un = {0};
+            engines_unwrap_redirect(&un, apx_cstr(&video));  // paranoia double unwrap
+            apx_str_free(&video);
+            video = un;
+        }
+        if (is_junk_link(apx_cstr(&video), "google.com")) {  // self link: skip
+            apx_str_free(&video);
+            continue;
+        }
+        html_node* img = html_node_select_first(a, "img", NULL);  // poster image
+        if (img) {
+            const char* src = html_node_attr(img, "src");  // poster url
+            if (src && util_starts_with(src, "http")) apx_str_assign_c(&thumb, src);
+            attr_of(&title, img, "alt");        // alt text is the title
+        }
+        if (thumb.len == 0) attr_of(&thumb, a, "data-src");  // lazy-load attr
+        if (title.len == 0) text_of(&title, a);  // last resort: anchor text
+        // duration text hides in any descendant clock like "1:23"
+        {
+            html_node* block = html_node_closest(a, "div", NULL);
+            if (!block && a->parent) block = a->parent;
+            if (block) {
+                apx_str text = {0};
+                text_of(&text, block);          // whole block text
+                // scan for the first clock token shaped mm:ss / h:mm:ss
+                const char* b = apx_cstr(&text);
+                for (size_t k = 0; k + 2 < text.len; k++) {
+                    if (b[k] >= '0' && b[k] <= '9') {
+                        size_t e = k;
+                        int colons = 0;
+                        while (e < text.len && ((b[e] >= '0' && b[e] <= '9') || b[e] == ':')) {
+                            if (b[e] == ':') colons++;
+                            e++;
+                        }
+                        // a clock is 1-2 colons, short, and followed by a break
+                        if (colons >= 1 && colons <= 2 && e - k <= 8 && (e - k) >= 3) {
+                            apx_str tok = {0};
+                            apx_str_assign(&tok, b + k, e - k);
+                            if (parse_clock(apx_cstr(&tok)) >= 0) {
+                                apx_str_free(&dur);
+                                dur = tok;      // first clock in the block
+                                k = e - 1;       // jump past the number run
+                                break;           // stop at the first hit
+                            } else {
+                                apx_str_free(&tok);
+                            }
+                        }
+                        k = e - 1;               // jump past the number run
+                    } else if (b[k] == ' ') {
+                        continue;                 // skip spaces between words
+                    }
+                }
+                apx_str_free(&text);
+            }
+        }
+        // publisher: the hostname of the video url
+        {
+            apx_str host = {0};
+            url_host(&host, apx_cstr(&video));
+            if (host.len) pub = host;
+            else apx_str_free(&host);
+        }
+        push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+        apx_str_free(&title);                   // not moved when skipped
+        apx_str_free(&video);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        apx_str_free(&dur);
+        apx_str_free(&pub);
+    }
+    free(as);
+}
+
+// builds a yahoo video search url; vm=r keeps the server-rendered layout
+static void yahoo_videos_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://video.search.yahoo.com/search/video?p=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&ei=UTF-8");
+    apx_str_free(&enc);
+}
+
+// parses yahoo video tiles: every li.tile holds a media-tile anchor with
+// data-referenceurl (page; data-origurl is the embed player), a poster img
+// whose alt carries the title, a time <p> with the duration, a tile-domain
+// publisher line and a "N views" line
+static void yahoo_videos_parse(const html_document* doc, const http_response* resp,
+                               const char* base, engines_outcome* out) {
+    (void)resp;
+    (void)base;                                 // tile data urls are absolute
+    html_node** lis = NULL;
+    size_t lis_n = 0;
+    html_node_select(&doc->root, "li", "tile", &lis, &lis_n);  // video tiles
+    for (size_t i = 0; i < lis_n && out->videos_n < K_VIDEO_CAP; i++) {
+        html_node* li = lis[i];
+        html_node* a = html_node_select_first(li, "a", NULL);  // tile anchor
+        if (!a) continue;                        // tile without a link
+        apx_str title = {0}, video = {0}, thumb = {0}, page = {0}, dur = {0}, pub = {0};
+        const char* ref = html_node_attr(a, "data-referenceurl");  // watch page
+        const char* orig = html_node_attr(a, "data-origurl");      // embed player
+        if (orig && util_starts_with(orig, "http")) apx_str_assign_c(&video, orig);
+        if (ref && util_starts_with(ref, "http")) apx_str_assign_c(&page, ref);
+        if (video.len == 0 && page.len) apx_str_assign(&video, apx_cstr(&page), page.len);
+        if (video.len == 0) continue;            // neither target usable
+        html_node* img = html_node_select_first(a, "img", NULL);  // poster
+        if (img) {
+            const char* src = html_node_attr(img, "src");  // poster url
+            if (src && util_starts_with(src, "http")) apx_str_assign_c(&thumb, src);
+            attr_of(&title, img, "alt");         // alt text is the title
+        }
+        if (title.len == 0) {                    // tile-title paragraph next
+            html_node* t = html_node_select_first(a, "p", "tile-title");
+            text_of(&title, t);
+        }
+        if (title.len == 0) {                    // then the domain paragraph
+            html_node* d = html_node_select_first(a, "p", "tile-domain");
+            text_of(&title, d);
+        }
+        if (title.len) {                         // alts carry encoded markup:
+            apx_str clean = {0};                 // decode entities, strip tags
+            html_decode_entities(&clean, apx_cstr(&title), title.len);
+            apx_str_free(&title);
+            strip_html_text(&title, apx_cstr(&clean));
+            apx_str_free(&clean);
+        }
+        // duration: the time <p> holds bare clock text like "50:01"
+        {
+            html_node** ps = NULL;
+            size_t ps_n = 0;
+            html_node_select(a, "p", "time", &ps, &ps_n);  // caption2 time overlay
+            for (size_t k = 0; k < ps_n; k++) {
+                apx_str txt = {0};
+                text_of(&txt, ps[k]);
+                if (txt.len && parse_clock(apx_cstr(&txt)) >= 0) {
+                    apx_str_free(&dur);
+                    dur = txt;
+                    break;                       // first clock-looking text wins
+                }
+                apx_str_free(&txt);
+            }
+            free(ps);
+        }
+        // publisher: tile-domain line, else the hostname of the page
+        {
+            html_node* d = html_node_select_first(a, "p", "tile-domain");
+            text_of(&pub, d);
+        }
+        if (pub.len == 0 && page.len) {
+            apx_str host = {0};
+            url_host(&host, apx_cstr(&page));
+            if (host.len) pub = host;
+            else apx_str_free(&host);
+        }
+        push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+        apx_str_free(&title);                    // not moved when skipped
+        apx_str_free(&video);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        apx_str_free(&dur);
+        apx_str_free(&pub);
+    }
+    free(lis);
+}
+
+// parses brave videos out of the sveltekit payload the videos serp embeds:
+// response:{type:"videos",...,results:[{title,url,description,
+// video:{duration,...},thumbnail:{src,original},page_age,...}]}. keys are
+// unquoted js identifiers, so the payload is marker-scanned like the images
+// flow; item windows run from one {title:" to the next
+static void brave_videos_parse_body(const char* body, engines_outcome* out) {
+    const char* bend = body + strlen(body);      // end of the payload text
+    const char* videos = strstr(body, "type:\"videos\"");  // videos response
+    if (!videos) return;                         // payload has no video data
+    const char* results = strstr(videos, "results:[");     // results array
+    if (!results || results >= bend) return;
+    const char* item = strstr(results, "{title:\"");       // first item start
+    while (item && out->videos_n < K_VIDEO_CAP) {
+        const char* next = strstr(item + 1, "{title:\"");  // next item window
+        const char* to = next ? next : (item + 131072 < bend ? item + 131072 : bend);
+        apx_str title = {0}, video = {0}, thumb = {0}, page = {0}, dur = {0}, pub = {0};
+        // the first url: before video:{ is this item's watch page
+        const char* vblock = strstr(item, "video:{");       // video meta block
+        if (vblock && vblock < to) {
+            window_str(&page, item, vblock, "url");         // item url: watch page
+            // the video itself rides in video:{} only as metadata, so the
+            // watch page doubles as the target
+            apx_str_assign(&video, apx_cstr(&page), page.len);
+            window_str(&dur, vblock, to, "duration");       // video.duration
+            window_str(&pub, vblock, to, "publisher");      // video.publisher
+        }
+        const char* tblock = strstr(item, "thumbnail:{");   // thumb block
+        if (tblock && tblock < to) {
+            // prefer thumbnail.src; original is the raw poster
+            if (!window_str(&thumb, tblock, to, "src"))
+                window_str(&thumb, tblock, to, "original");
+        }
+        window_str(&title, item, to, "title");   // item title
+        push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+        apx_str_free(&title);                    // not moved when skipped
+        apx_str_free(&video);
+        apx_str_free(&thumb);
+        apx_str_free(&page);
+        apx_str_free(&dur);
+        apx_str_free(&pub);
+        item = next;                             // continue with the next item
+    }
+}
+
+// brave video flow: the videos serp embeds everything in the boot payload
+static void brave_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_VIDEOS;                  // outcome carries video results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://search.brave.com/videos?q=");
+    apx_str_append_str(&url, &enc);
+    apx_str_append_c(&url, "&source=web");
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.body.len) {
+        brave_videos_parse_body(apx_cstr(&r.body), out);  // payload marker scan
+    }
+    finish_video_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
+// parses the duckduckgo v.js json: results[] with title, content (the watch
+// page url), embed_url (player), image (poster), duration (seconds) and
+// publisher
+static void ddg_videos_parse_json(const char* body, engines_outcome* out) {
+    json_value* v = json_parse(body, 64);
+    if (!v) {                                    // body is not json at all
+        apx_str_assign_c(&out->error, "json parse failed");
+        return;
+    }
+    const json_value* results = json_get(v, "results");
+    for (size_t i = 0; json_is_array(results) && i < json_size(results) &&
+                       out->videos_n < K_VIDEO_CAP; i++) {
+        const json_value* item = json_at(results, i);
+        const char* embed = json_as_string(json_get(item, "embed_url"));  // player
+        const char* content = json_as_string(json_get(item, "content"));  // watch page
+        const char* image = json_as_string(json_get(item, "image"));      // poster
+        const char* title = json_as_string(json_get(item, "title"));
+        double dsecs = json_as_number(json_get(item, "duration"), 0);     // seconds
+        const char* publisher = json_as_string(json_get(item, "publisher"));
+        apx_str t = {0}, vid = {0}, th = {0}, pg = {0}, du = {0}, pu = {0};
+        if (util_starts_with(embed, "http")) {   // prefer the playable url
+            apx_str_assign_c(&vid, embed);
+            if (util_starts_with(content, "http")) apx_str_assign_c(&pg, content);
+        } else if (util_starts_with(content, "http")) {  // page doubles as target
+            apx_str_assign_c(&vid, content);
+        }
+        if (vid.len == 0) {                      // nothing usable in this item
+            continue;
+        }
+        apx_str_assign_c(&t, title);
+        if (util_starts_with(image, "http")) apx_str_assign_c(&th, image);
+        if (dsecs > 0 && dsecs < 36000) format_clock(&du, (int)dsecs);
+        if (publisher && publisher[0]) apx_str_assign_c(&pu, publisher);
+        push_video(out, &t, &vid, &th, &pg, &du, &pu, 0, 0);
+        apx_str_free(&t);                        // not moved when skipped
+        apx_str_free(&vid);
+        apx_str_free(&th);
+        apx_str_free(&pg);
+        apx_str_free(&du);
+        apx_str_free(&pu);
+    }
+    json_value_free(v);
+}
+
+// duckduckgo video flow: fetch the serp for the vqd token, then the v.js
+// endpoint answers a clean json list. both hops reuse one identity
+static void ddg_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_VIDEOS;                  // outcome carries video results
+
+    apx_str enc = {0}, vqd = {0};
+    q_encode(&enc, query);
+
+    // hop one: the serp embeds the vqd token the api requires
+    apx_str url = {0};
+    apx_str_assign_c(&url, "https://duckduckgo.com/?q=");
+    apx_str_append_str(&url, &enc);
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        ddg_vqd_token(&vqd, apx_cstr(&r.body));  // extract the api token
+    }
+    http_response_free(&r);
+
+    // hop two: the v.js endpoint returns the video json
+    if (vqd.len) {
+        apx_str_clear(&url);
+        apx_str_assign_c(&url, "https://duckduckgo.com/v.js?l=wt-wt&o=json&q=");
+        apx_str_append_str(&url, &enc);
+        apx_str_append_c(&url, "&vqd=");
+        apx_str venc = {0};
+        util_percent_encode(&venc, apx_cstr(&vqd), vqd.len, false);
+        apx_str_append_str(&url, &venc);
+        apx_str_append_c(&url, "&p=1");
+        apx_str_free(&venc);
+        persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+        fill_info(out, &r);                     // keep latest diagnostics
+        if (r.error.len) {
+            apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+            out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+        } else if (r.body.len) {
+            ddg_videos_parse_json(apx_cstr(&r.body), out);  // extract videos
+        }
+        finish_video_outcome(out, &r);
+        http_response_free(&r);
+    } else if (out->error.len == 0) {
+        apx_str_assign_c(&out->error, "vqd token not found");
+        finish_video_outcome(out, NULL);
+    } else {
+        finish_video_outcome(out, NULL);         // keep the bootstrap error
+    }
+
+    apx_str_free(&enc);
+    apx_str_free(&url);
+    apx_str_free(&vqd);
+    identity_persona_free(&persona);
+}
+
+// parses the startpage videos payload: the serp embeds its data as a
+// React.createElement(UIStartpage.AppSerpVideos, {...}) props document, the
+// same shape the images flow reads with AppSerpImages. video items carry
+// title, url/videoUrl, thumbnailUrl and duration-like text fields
+static void startpage_videos_parse_body(const char* body, engines_outcome* out) {
+    static const char kMarker[] = "React.createElement(UIStartpage.AppSerpVideos, {";
+    const char* hit = strstr(body, kMarker);     // locate the props document
+    if (!hit) return;                           // not a videos serp
+    const char* open = hit + sizeof kMarker - 2;  // points at the '{'
+    if (*open != '{') return;                    // malformed marker
+    int depth = 0;                               // brace-match the props object
+    const char* p = open;
+    const char* close = NULL;
+    while (*p) {
+        if (*p == '"') {                         // skip whole string literals
+            const char* e = scan_literal(p + 1);
+            if (!e) return;                      // unterminated: give up
+            p = e;
+        } else if (*p == '{') {
+            depth++;
+        } else if (*p == '}') {
+            depth--;
+            if (depth == 0) {                    // props object ends here
+                close = p;
+                break;
+            }
+        }
+        p++;
+    }
+    if (!close) return;                         // braces never balanced
+    apx_str json = {0};
+    apx_str_assign(&json, open, (size_t)(close - open) + 1);  // keep the braces
+    json_value* v = json_parse(apx_cstr(&json), 64);
+    apx_str_free(&json);
+    if (!v) return;                              // props were not valid json
+
+    // walk render.presenter.regions.mainline -> blocks with video results
+    const json_value* render = json_get(v, "render");
+    const json_value* presenter = json_get(render, "presenter");
+    const json_value* regions = json_get(presenter, "regions");
+    const json_value* mainline = json_get(regions, "mainline");
+    for (size_t b = 0; json_is_array(mainline) && b < json_size(mainline); b++) {
+        const json_value* block = json_at(mainline, b);
+        const json_value* dtype = json_get(block, "display_type");
+        if (!json_is_string(dtype) || !util_contains(json_as_string(dtype), "video"))
+            continue;                            // keep only video blocks
+        const json_value* results = json_get(block, "results");
+        for (size_t i = 0; json_is_array(results) && i < json_size(results) &&
+                           out->videos_n < K_VIDEO_CAP; i++) {
+            const json_value* item = json_at(results, i);
+            const char* url = json_as_string(json_get(item, "url"));
+            const char* video = json_as_string(json_get(item, "videoUrl"));
+            const char* thumb = json_as_string(json_get(item, "thumbnailUrl"));
+            const char* title = json_as_string(json_get(item, "title"));
+            const char* dur = json_as_string(json_get(item, "duration"));
+            apx_str t = {0}, vid = {0}, th = {0}, pg = {0}, du = {0}, pu = {0};
+            if (util_starts_with(video, "http")) {  // prefer the playable url
+                apx_str_assign_c(&vid, video);
+                if (util_starts_with(url, "http")) apx_str_assign_c(&pg, url);
+            } else if (util_starts_with(url, "http")) {  // page doubles as target
+                apx_str_assign_c(&vid, url);
+            }
+            if (vid.len == 0) {                  // nothing usable in this item
+                continue;
+            }
+            apx_str_assign_c(&t, title);
+            if (thumb[0] == '/') {               // thumbnailUrl is site-relative
+                apx_str_assign_c(&th, "https://www.startpage.com");
+                apx_str_append_c(&th, thumb);
+            } else if (util_starts_with(thumb, "http")) {
+                apx_str_assign_c(&th, thumb);
+            }
+            if (dur && dur[0] && parse_clock(dur) >= 0) apx_str_assign_c(&du, dur);
+            // publisher: the hostname of the page url
+            if (pg.len) {
+                apx_str host = {0};
+                url_host(&host, apx_cstr(&pg));
+                if (host.len) pu = host;
+                else apx_str_free(&host);
+            }
+            push_video(out, &t, &vid, &th, &pg, &du, &pu, 0, 0);
+            apx_str_free(&t);                    // not moved when skipped
+            apx_str_free(&vid);
+            apx_str_free(&th);
+            apx_str_free(&pg);
+            apx_str_free(&du);
+            apx_str_free(&pu);
+        }
+    }
+    json_value_free(v);
+}
+
+// startpage video flow: same serp fetch as the web flow, cat=videos
+static void startpage_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_VIDEOS;                  // outcome carries video results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://www.startpage.com/sp/search?query=");
+    apx_str_append_str(&url, &enc);
+    apx_str_append_c(&url, "&cat=videos&language=english");
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        startpage_videos_parse_body(apx_cstr(&r.body), out);  // props json scan
+    }
+    finish_video_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
+// builds a qwant videos api url; the videos endpoint answers like the web
+// one, a mainline of typed blocks whose "videos" rows carry the items
+static void qwant_videos_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://api.qwant.com/v3/search/videos?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&count=30&locale=en_US&offset=0&device=desktop&safesearch=1&displayed=true");
+    apx_str_free(&enc);
+}
+
+// builds a lilo videos api url; lilo proxies the qwant v3 api from its origin
+static void lilo_videos_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://search.lilo.org/v3/search/videos?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&count=30&locale=en_US&offset=0&device=desktop&safesearch=1&displayed=true");
+    apx_str_free(&enc);
+}
+
+// parses a qwant/lilo v3 videos json: data.result.items holds a mainline of
+// typed blocks; "videos" rows carry items with title, url (page), media
+// (embed), thumbnail, duration (seconds) and channel_name/publisher
+static void qwantish_videos_parse_json(engines_outcome* out, const char* body) {
+    json_value* v = json_parse(body, 64);
+    if (!v) {                                    // body is not json at all
+        apx_str_assign_c(&out->error, "json parse failed");
+        return;
+    }
+    const json_value* data = json_get(v, "data");
+    const json_value* status = json_get(v, "status");
+    if (status && json_is_string(status) && strcmp(json_as_string(status), "error") == 0) {
+        // api walls answer 200/403 with a status:error envelope
+        const json_value* code = data ? json_get(data, "error_code") : NULL;
+        char buf[64];
+        snprintf(buf, sizeof buf, "blocked (error_code %d)", code ? json_as_int(code, 0) : 0);
+        apx_str_assign_c(&out->error, buf);
+        out->blocked = true;
+        json_value_free(v);
+        return;
+    }
+    const json_value* items = data ? json_get(json_get(data, "result"), "items") : NULL;
+    // videos answers group results by mainline blocks typed videos/ads/...
+    const json_value* mainline = json_get(items, "mainline");
+    for (size_t b = 0; mainline && b < json_size(mainline); b++) {
+        const json_value* row = json_at(mainline, b);
+        const json_value* type = json_get(row, "type");
+        if (type && json_is_string(type) && strcmp(json_as_string(type), "videos") != 0)
+            continue;                            // keep only video blocks
+        const json_value* list = json_get(row, "items");
+        for (size_t i = 0; list && json_is_array(list) && i < json_size(list) &&
+                           out->videos_n < K_VIDEO_CAP; i++) {
+            const json_value* item = json_at(list, i);
+            const char* title = json_as_string(json_get(item, "title"));
+            const char* url = json_as_string(json_get(item, "url"));        // page
+            const char* media = json_as_string(json_get(item, "media"));    // embed
+            const char* thumb = json_as_string(json_get(item, "thumbnail"));
+            const char* channel = json_as_string(json_get(item, "channel_name"));
+            const char* publisher = json_as_string(json_get(item, "publisher"));
+            double dsecs = json_as_number(json_get(item, "duration"), 0);   // seconds
+            apx_str t = {0}, vid = {0}, th = {0}, pg = {0}, du = {0}, pu = {0};
+            if (util_starts_with(media, "http")) {  // prefer the playable url
+                apx_str_assign_c(&vid, media);
+                if (util_starts_with(url, "http")) apx_str_assign_c(&pg, url);
+            } else if (util_starts_with(url, "http")) {  // page doubles as target
+                apx_str_assign_c(&vid, url);
+            }
+            if (vid.len == 0) continue;          // nothing usable in this item
+            apx_str_assign_c(&t, title ? title : "");
+            if (util_starts_with(thumb, "http")) apx_str_assign_c(&th, thumb);
+            if (dsecs > 0 && dsecs < 36000) format_clock(&du, (int)dsecs);  // secs to clock
+            if (channel && channel[0]) apx_str_assign_c(&pu, channel);
+            else if (publisher && publisher[0]) apx_str_assign_c(&pu, publisher);
+            push_video(out, &t, &vid, &th, &pg, &du, &pu, 0, 0);
+            apx_str_free(&t);                    // not moved when skipped
+            apx_str_free(&vid);
+            apx_str_free(&th);
+            apx_str_free(&pg);
+            apx_str_free(&du);
+            apx_str_free(&pu);
+        }
+    }
+    json_value_free(v);
+}
+
+// shared custom flow for the qwant/lilo video api engines
+static void qwantish_videos_run(engines_outcome* out, const char* query, int timeout_ms,
+                                const char* engine_id, void (*url_for)(apx_str*, const char*)) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+
+    apx_str url = {0};
+    url_for(&url, query);                        // engine-specific api url
+    http_request req;
+    http_request_init(&req);
+    apx_str_assign(&req.url, apx_cstr(&url), url.len);
+    req.timeout_ms = ddg_left(start, timeout_ms);  // remaining budget
+    req.persona = (identity_persona*)malloc(sizeof(identity_persona));
+    if (!req.persona) apx_oom();                  // abort on OOM
+    identity_persona_init(req.persona);
+    identity_persona_copy(req.persona, &persona);  // reuse the same identity
+    // the browser fetches the api with xhr headers against its own origin
+    apx_str origin = {0};
+    apx_str_assign_c(&origin, strcmp(engine_id, "lilo") == 0 ? "https://search.lilo.org"
+                                                             : "https://www.qwant.com");
+    apx_kv_map_set(&req.headers, "Accept", "application/json, text/plain, */*",
+                   strlen("application/json, text/plain, */*"));
+    apx_kv_map_set(&req.headers, "Origin", apx_cstr(&origin), origin.len);
+    apx_str referer = {0};
+    apx_str_assign(&referer, apx_cstr(&origin), origin.len);
+    apx_str_append_ch(&referer, '/');            // referer is origin plus slash
+    apx_kv_map_set(&req.headers, "Referer", apx_cstr(&referer), referer.len);
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Dest", "empty", strlen("empty"));
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Mode", "cors", strlen("cors"));
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Site",
+                   strcmp(engine_id, "lilo") == 0 ? "same-origin" : "same-site",
+                   strcmp(engine_id, "lilo") == 0 ? strlen("same-origin") : strlen("same-site"));
+
+    http_response r;
+    http_response_init(&r);
+    http_fetch(&r, &req);
+
+    engines_outcome_init(out);
+    out->kind = ENGINES_VIDEOS;                  // outcome carries video results
+    fill_info(out, &r);                          // record diagnostics
+    if (r.error.len) {                           // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");  // classify timeouts
+    } else if (r.body.len) {
+        qwantish_videos_parse_json(out, apx_cstr(&r.body));  // extract the videos
+    }
+    finish_video_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    http_request_free(&req);
+    apx_str_free(&url);
+    apx_str_free(&origin);
+    apx_str_free(&referer);
+    identity_persona_free(&persona);
+}
+
+// qwant video flow: one call against the v3 videos json api
+static void qwant_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    qwantish_videos_run(out, query, timeout_ms, "qwant", qwant_videos_url);
+}
+
+// lilo video flow: same videos api, proxied through the lilo origin
+static void lilo_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    qwantish_videos_run(out, query, timeout_ms, "lilo", lilo_videos_url);
+}
+
+// true when the "url" hit at p sits inside a thumb object: walking back
+// from p, the first brace belongs to a "thumb":{ that has not closed yet
+static bool url_inside_thumb(const char* body, const char* p) {
+    const char* lo = p - 160 > body ? p - 160 : body;  // look-back window
+    for (const char* q = p - 1; q >= lo; q--) {
+        if (*q == '}') return false;             // an object closed: outside
+        if (*q == '{') {                         // an object opened: thumb?
+            if (q - body >= 8 && strncmp(q - 8, "\"thumb\":{", 8) == 0)
+                return true;                     // still inside the thumb object
+            return false;                        // some other object: outside
+        }
+    }
+    return false;                                // no brace nearby: outside
+}
+
+// scans a body for yandex video batches: video items ride the same
+// "origUrl"-style json the images flow reads; the item url is the anchor,
+// thumb objects carry their own url and are skipped as anchors
+static void yandex_videos_parse_body(engines_outcome* out, const char* body) {
+    const char* bend = body + strlen(body);      // end of the batch text
+    const char* b = body;
+    while (out->videos_n < K_VIDEO_CAP) {
+        const char* orig_at = strstr(b, "\"url\":\"");  // next item anchor
+        if (!orig_at) break;                     // no more items
+        const char* v = orig_at + 7;             // value just past the marker
+        const char* end = scan_literal(v);
+        if (!end) break;                         // unterminated: stop scanning
+        apx_str video = {0};
+        if (url_inside_thumb(body, orig_at)) {   // the thumb's own url
+            b = end;                             // skip it, keep scanning
+            continue;
+        }
+        decode_literal(&video, v, (size_t)(end - v));  // item target url
+        if (util_starts_with(apx_cstr(&video), "http")) {
+            // window: 2000 bytes before and after, clamped to the body
+            const char* w_from = orig_at - 2000 > body ? orig_at - 2000 : body;
+            const char* w_to = end + 2000 < bend ? end + 2000 : bend;
+            apx_str thumb = {0}, page = {0}, title = {0}, dur = {0}, pub = {0};
+            // the last "thumb":{ before the anchor is this item's poster;
+            // take the nearest one, then read its url
+            const char* th = w_from;
+            const char* last_thumb = NULL;
+            while ((th = strstr(th, "\"thumb\":{")) && th < orig_at) {
+                last_thumb = th;                 // remember the closest one
+                th += 9;
+            }
+            if (last_thumb) window_str(&thumb, last_thumb, orig_at, "url");
+            window_str(&title, w_from, w_to, "title");     // item title
+            // hosting page: docs/docUrl variants near the item
+            if (!window_str(&page, orig_at, w_to, "docUrl"))
+                window_str(&page, w_from, orig_at, "docUrl");
+            if (page.len == 0) window_str(&page, w_from, end, "sourceUrl");
+            // duration: seconds count or clock text in a field named
+            // duration; sibling fields usually precede the url, so the
+            // backward window is tried first, forward as a fallback
+            {
+                int secs = 0;
+                if (!window_int(&secs, w_from, orig_at, "duration"))
+                    window_int(&secs, orig_at, w_to, "duration");
+                if (secs > 0) {
+                    format_clock(&dur, secs);    // seconds to clock text
+                } else {
+                    apx_str txt = {0};
+                    if (window_str(&txt, w_from, w_to, "duration") &&
+                        parse_clock(apx_cstr(&txt)) >= 0) {
+                        apx_str_free(&dur);
+                        dur = txt;              // clock text like "3:21"
+                    } else {
+                        apx_str_free(&txt);
+                    }
+                }
+            }
+            // publisher: site field near the item, else the page hostname
+            if (!window_str(&pub, w_from, w_to, "site") && page.len) {
+                apx_str host = {0};
+                url_host(&host, apx_cstr(&page));
+                if (host.len) pub = host;
+                else apx_str_free(&host);
+            }
+            push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+            apx_str_free(&title);                // not moved when skipped
+            apx_str_free(&thumb);
+            apx_str_free(&page);
+            apx_str_free(&dur);
+            apx_str_free(&pub);
+        }
+        apx_str_free(&video);
+        b = end;                                 // continue past this item
+    }
+}
+
+// yandex video flow: the serp itself carries the batch json in modern
+// deployments; no bootstrap hop is needed, tmpl_version is not required
+static void yandex_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_VIDEOS;                  // outcome carries video results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://yandex.com/video/search?text=");
+    apx_str_append_str(&url, &enc);
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        yandex_videos_parse_body(out, apx_cstr(&r.body));  // batch scan
+    }
+    finish_video_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
+// recursive walker for next.js style data graphs: any object that carries an
+// unambiguous video key (videoUrl/mediaUrl/embedUrl/...) is emitted as a
+// video result. this adapts to ecosia renaming its internal keys between
+// deployments, mirroring the images walker
+static void ecosia_walk_videos(engines_outcome* out, const json_value* v, int depth) {
+    if (!v || depth > 12 || out->videos_n >= K_VIDEO_CAP) return;  // bounds
+    if (v->type == JSON_ARRAY) {                 // walk every array element
+        for (size_t i = 0; i < v->arr_n && out->videos_n < K_VIDEO_CAP; i++)
+            ecosia_walk_videos(out, v->arr[i], depth + 1);
+        return;
+    }
+    if (v->type != JSON_OBJECT) return;          // only objects can be items
+    static const char* const kVideoKeys[] = {"videoUrl", "video_url", "mediaUrl",
+                                             "media_url", "embedUrl", "embed_url"};
+    static const char* const kThumbKeys[] = {"thumbnailUrl", "thumbnail_url",
+                                             "thumbnail", "thumbUrl", "thumb_url"};
+    static const char* const kPageKeys[] = {"sourceUrl", "source_url", "webpageUrl",
+                                            "webpage_url", "pageUrl", "page_url",
+                                            "clickUrl", "url"};
+    static const char* const kTitleKeys[] = {"title"};
+    static const char* const kPublisherKeys[] = {"publisher", "provider"};
+    for (size_t k = 0; k < sizeof kVideoKeys / sizeof kVideoKeys[0]; k++) {
+        if (json_http_field(v, kVideoKeys[k])) {  // a video item for sure
+            apx_str title = {0}, video = {0}, thumb = {0}, page = {0}, dur = {0}, pub = {0};
+            json_first_string(&video, v, kVideoKeys,
+                              sizeof kVideoKeys / sizeof kVideoKeys[0]);
+            json_first_string(&thumb, v, kThumbKeys,
+                              sizeof kThumbKeys / sizeof kThumbKeys[0]);
+            json_first_string(&page, v, kPageKeys,
+                              sizeof kPageKeys / sizeof kPageKeys[0]);
+            json_first_string(&title, v, kTitleKeys,
+                              sizeof kTitleKeys / sizeof kTitleKeys[0]);
+            {
+                int secs = json_as_int(json_get(v, "duration"), 0);
+                if (secs > 0) format_clock(&dur, secs);
+            }
+            json_first_string(&pub, v, kPublisherKeys,
+                              sizeof kPublisherKeys / sizeof kPublisherKeys[0]);
+            push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+            apx_str_free(&title);                // not moved when skipped
+            apx_str_free(&video);
+            apx_str_free(&thumb);
+            apx_str_free(&page);
+            apx_str_free(&dur);
+            apx_str_free(&pub);
+            break;                              // object consumed: stop here
+        }
+    }
+    for (size_t i = 0; i < v->obj_n && out->videos_n < K_VIDEO_CAP; i++)
+        ecosia_walk_videos(out, v->obj[i].val, depth + 1);  // recurse into members
+}
+
+// parses ecosia videos: the /videos serp is a next.js page like /images; the
+// state graph carries video objects whose keys differ between deployments,
+// so a recursive walk keyed on video field names is the robust route
+static void ecosia_videos_parse(const html_document* doc, const char* body,
+                                engines_outcome* out) {
+    if (doc) {                                   // next state script walk
+        apx_str next = {0};
+        html_document_script_content_by_id(doc, "__NEXT_DATA__", &next);
+        if (next.len) {
+            json_value* v = json_parse(apx_cstr(&next), 64);
+            if (v) {
+                ecosia_walk_videos(out, v, 0);   // walk the state graph
+                json_value_free(v);
+            }
+        }
+        apx_str_free(&next);
+    }
+    if (out->videos_n > 0) return;               // next data carried results
+    const char* bend = body + strlen(body);      // end of the body text
+    const char* b = body;                        // fallback: raw marker scan
+    while (out->videos_n < K_VIDEO_CAP) {
+        const char* hit = strstr(b, "\"mediaUrl\":\"");  // embed marker
+        if (!hit) {
+            hit = strstr(b, "\"videoUrl\":\"");  // alternate embed marker
+            if (!hit) break;
+        }
+        const char* mv = hit + (strstr(hit, "\"mediaUrl\":\"") == hit ? 12 : 12);
+        // the marker length is the same for both keys; decode the value
+        const char* me = scan_literal(mv);
+        if (!me) break;                          // unterminated: stop scanning
+        apx_str video = {0};
+        decode_literal(&video, mv, (size_t)(me - mv));
+        if (util_starts_with(apx_cstr(&video), "http")) {
+            // window around the marker for siblings
+            const char* w_from = hit - 700 > body ? hit - 700 : body;
+            const char* w_to = me + 700 < bend ? me + 700 : bend;
+            apx_str thumb = {0}, page = {0}, title = {0}, dur = {0}, pub = {0};
+            window_str(&page, w_from, w_to, "sourceUrl");
+            if (page.len == 0) window_str(&page, w_from, w_to, "url");
+            window_str(&thumb, w_from, w_to, "thumbnailUrl");
+            if (thumb.len == 0) window_str(&thumb, w_from, w_to, "thumbnail");
+            window_str(&title, w_from, w_to, "title");
+            {
+                int secs = 0;
+                if (window_int(&secs, w_from, w_to, "duration"))
+                    format_clock(&dur, secs);    // seconds to clock text
+            }
+            window_str(&pub, w_from, w_to, "publisher");
+            if (pub.len == 0) window_str(&pub, w_from, w_to, "provider");
+            push_video(out, &title, &video, &thumb, &page, &dur, &pub, 0, 0);
+            apx_str_free(&title);                // not moved when skipped
+            apx_str_free(&thumb);
+            apx_str_free(&page);
+            apx_str_free(&dur);
+            apx_str_free(&pub);
+        }
+        apx_str_free(&video);
+        b = me;                                  // continue past this marker
+    }
+}
+
+// ecosia video flow: the /videos serp carries next.js data or raw markers
+static void ecosia_videos(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+    engines_outcome_init(out);
+    out->kind = ENGINES_VIDEOS;                  // outcome carries video results
+
+    apx_str url = {0}, enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(&url, "https://www.ecosia.org/videos?q=");
+    apx_str_append_str(&url, &enc);
+    apx_str_free(&enc);
+
+    http_response r;
+    persona_fetch(&r, apx_cstr(&url), &persona, ddg_left(start, timeout_ms));
+    fill_info(out, &r);                         // record diagnostics
+    if (r.error.len) {                          // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");
+    } else if (r.status == 200 && r.body.len) {
+        html_document doc;
+        html_document_init(&doc);
+        if (html_document_parse(&doc, apx_cstr(&r.body), r.body.len))
+            ecosia_videos_parse(&doc, apx_cstr(&r.body), out);  // next data walk
+        else
+            ecosia_videos_parse(NULL, apx_cstr(&r.body), out);  // marker fallback
+        html_document_free(&doc);
+    }
+    finish_video_outcome(out, &r);               // classify ok or failure
+    http_response_free(&r);
+    apx_str_free(&url);
+    identity_persona_free(&persona);
+}
+
 // engine table: id, url builder, html parser, custom runner
 static const engines_scraper kScrapers[] = {
     {"duckduckgo", NULL, NULL, ddg_web},           // custom flow only
@@ -3280,11 +4432,36 @@ static const engines_scraper kImageScrapers[] = {
     {"yahoo", yahoo_images_url, yahoo_images_parse, NULL},     // vm=r tiles
 };
 
+// video engine table: same hook shape, ten engines with a video flow;
+// mojeek (thin video coverage) and yep (no video endpoint) are excluded,
+// mirroring the image table one to one
+static const engines_scraper kVideoScrapers[] = {
+    {"duckduckgo", NULL, NULL, ddg_videos},          // vqd token + v.js json
+    {"brave", NULL, NULL, brave_videos},             // svelte payload markers
+    {"startpage", NULL, NULL, startpage_videos},     // serp props json
+    {"qwant", NULL, NULL, qwant_videos},             // v3 videos json api
+    {"ecosia", NULL, NULL, ecosia_videos},           // next data graph walk
+    {"lilo", NULL, NULL, lilo_videos},               // lilo-proxied qwant api
+    {"google", google_videos_url, google_videos_parse, NULL},  // /url? redirect anchors
+    {"bing", bing_videos_url, bing_videos_parse, NULL},        // vrhdata tiles
+    {"yandex", NULL, NULL, yandex_videos},          // serp batch markers
+    {"yahoo", yahoo_videos_url, yahoo_videos_parse, NULL},     // li.tile video tiles
+};
+
 // finds the scraper table entry for an engine id by search kind
 static const engines_scraper* find_scraper(const char* engine_id, engines_kind kind) {
-    const engines_scraper* table = kind == ENGINES_IMAGES ? kImageScrapers : kScrapers;
-    size_t n = kind == ENGINES_IMAGES ? sizeof kImageScrapers / sizeof kImageScrapers[0]
-                                      : sizeof kScrapers / sizeof kScrapers[0];
+    const engines_scraper* table;                 // table for this kind
+    size_t n;                                     // entries in that table
+    if (kind == ENGINES_IMAGES) {
+        table = kImageScrapers;
+        n = sizeof kImageScrapers / sizeof kImageScrapers[0];
+    } else if (kind == ENGINES_VIDEOS) {
+        table = kVideoScrapers;
+        n = sizeof kVideoScrapers / sizeof kVideoScrapers[0];
+    } else {
+        table = kScrapers;
+        n = sizeof kScrapers / sizeof kScrapers[0];
+    }
     for (size_t i = 0; i < n; i++)              // scan the matching table
         if (strcmp(engine_id, table[i].id) == 0) return &table[i];
     return NULL;                                // unknown id for this kind
@@ -3318,6 +4495,24 @@ const char* const* engines_image_ids(size_t* n) {
 // true when the engine id has an image flow implemented
 bool engines_supports_images(const char* engine_id) {
     return find_scraper(engine_id, ENGINES_IMAGES) != NULL;  // table hit check
+}
+
+// returns the id list of engines with a video flow and sets *n to its length
+const char* const* engines_video_ids(size_t* n) {
+    static const char* ids[sizeof kVideoScrapers / sizeof kVideoScrapers[0]];  // stable array
+    static bool ready = false;                    // built-once flag
+    if (!ready) {                                 // fill the ids on first call
+        for (size_t i = 0; i < sizeof kVideoScrapers / sizeof kVideoScrapers[0]; i++)
+            ids[i] = kVideoScrapers[i].id;
+        ready = true;
+    }
+    *n = sizeof kVideoScrapers / sizeof kVideoScrapers[0];  // report the count
+    return ids;
+}
+
+// true when the engine id has a video flow implemented
+bool engines_supports_videos(const char* engine_id) {
+    return find_scraper(engine_id, ENGINES_VIDEOS) != NULL;  // table hit check
 }
 
 // optionally writes a response body to APEX_DUMP_DIR for debugging
@@ -3513,6 +4708,59 @@ void engines_parse_capture(engines_outcome* out, const char* engine_id, engines_
                 ecosia_images_parse(&doc, body, out);
             else
                 ecosia_images_parse(NULL, body, out);  // marker fallback
+            html_document_free(&doc);
+        }
+        out->ok = engines_outcome_count(out) > 0;  // success when results exist
+        if (!out->ok && out->error.len == 0) apx_str_assign_c(&out->error, "no results parsed");
+        return;
+    }
+
+    // body-driven video captures mirror the image ones: json payloads and
+    // embedded markers are scanned on the raw text; bing, google and yahoo
+    // parse from the dom
+    if (kind == ENGINES_VIDEOS) {
+        if (strcmp(engine_id, "bing") == 0 || strcmp(engine_id, "google") == 0 ||
+            strcmp(engine_id, "yahoo") == 0) {
+            html_document doc;                     // dom hook engines
+            html_document_init(&doc);
+            if (!html_document_parse(&doc, body, strlen(body))) {  // bail on bad html
+                apx_str_assign_c(&out->error, "html parse failed");
+                html_document_free(&doc);
+                return;
+            }
+            // map the engine id to its video site host for base resolution
+            const char* host = strcmp(engine_id, "yahoo") == 0 ? "video.search.yahoo.com"
+                               : strcmp(engine_id, "google") == 0 ? "www.google.com"
+                                                                  : "www.bing.com";
+            apx_str base = {0};
+            apx_str_assign_c(&base, "https://");    // synthesize a base url
+            apx_str_append_c(&base, host);
+            apx_str_append_ch(&base, '/');
+            http_response fake;                    // stand-in response for parse hooks
+            http_response_init(&fake);
+            fake.status = 200;
+            apx_str_assign_c(&fake.body, body);
+            sc->parse(&doc, &fake, apx_cstr(&base), out);
+            http_response_free(&fake);
+            apx_str_free(&base);
+            html_document_free(&doc);
+        } else if (strcmp(engine_id, "duckduckgo") == 0) {  // v.js api json capture
+            ddg_videos_parse_json(body, out);
+        } else if (strcmp(engine_id, "qwant") == 0 || strcmp(engine_id, "lilo") == 0) {
+            qwantish_videos_parse_json(out, body);  // v3 videos json capture
+        } else if (strcmp(engine_id, "brave") == 0) {
+            brave_videos_parse_body(body, out);     // svelte payload capture
+        } else if (strcmp(engine_id, "startpage") == 0) {
+            startpage_videos_parse_body(body, out);  // props json capture
+        } else if (strcmp(engine_id, "yandex") == 0) {
+            yandex_videos_parse_body(out, body);     // batch markers capture
+        } else if (strcmp(engine_id, "ecosia") == 0) {
+            html_document doc;                     // next data needs the dom
+            html_document_init(&doc);
+            if (html_document_parse(&doc, body, strlen(body)))
+                ecosia_videos_parse(&doc, body, out);
+            else
+                ecosia_videos_parse(NULL, body, out);  // marker fallback
             html_document_free(&doc);
         }
         out->ok = engines_outcome_count(out) > 0;  // success when results exist

@@ -458,6 +458,30 @@ static void ok_images_outcome(engines_outcome* o, int n) {
     }
 }
 
+// build a successful video outcome with n video results
+static void ok_videos_outcome(engines_outcome* o, int n) {
+    engines_outcome_free(o);
+    engines_outcome_init(o);
+    o->ok = true;
+    o->kind = ENGINES_VIDEOS;
+    for (int i = 0; i < n; i++) {
+        apx_str title = {0}, video = {0}, thumb = {0}, page = {0}, dur = {0}, pub = {0};
+        apx_str_assign_c(&title, "Video ");
+        apx_str_append_int(&title, i);
+        apx_str_assign_c(&video, "https://www.youtube.com/watch?v=pad");
+        apx_str_append_int(&video, i);
+        apx_str_assign_c(&thumb, "https://img.example.com/t");
+        apx_str_append_int(&thumb, i);
+        apx_str_assign_c(&page, "https://example.com/watch");
+        apx_str_append_int(&page, i);
+        apx_str_assign_c(&dur, "1:2");
+        apx_str_append_int(&dur, i);
+        apx_str_assign_c(&pub, "Example ");
+        apx_str_append_int(&pub, i);
+        engines_outcome_push_video(o, title, video, thumb, page, dur, pub, 640, 360);
+    }
+}
+
 // engine redirect unwrapping, brave cloaks, tier tables and the registry
 static void test_engines(void) {
     printf("engines: redirect unwrap + tiers\n");
@@ -579,6 +603,37 @@ static void test_engines(void) {
                    strcmp(itiers[2].engines[2], "yandex") == 0 &&
                    strcmp(itiers[2].engines[3], "yahoo") == 0;
     check(ilayout, "image tier table layout", "");
+
+    size_t n_vid = 0;
+    const char* const* vids = engines_video_ids(&n_vid);
+    const char* want_videos[] = {"duckduckgo", "brave", "startpage", "qwant",
+                                 "ecosia", "lilo", "google", "bing", "yandex",
+                                 "yahoo"};
+    bool vid_ok = n_vid == 10;
+    if (vid_ok)
+        for (int i = 0; i < 10; i++)
+            if (strcmp(vids[i], want_videos[i]) != 0) vid_ok = false;
+    check(vid_ok, "video engine registry", "");
+    check(engines_supports_videos("brave") && engines_supports_videos("bing") &&
+              engines_supports_videos("yahoo") && engines_supports_videos("qwant"),
+          "video support flags for video engines", "");
+    check(!engines_supports_videos("mojeek") && !engines_supports_videos("yep"),
+          "mojeek and yep stay web-only for videos", "");
+
+    size_t n_vtiers = 0;
+    const search_tier_info* vtiers = search_video_tiers(&n_vtiers);
+    bool vlayout = n_vtiers == 3 && vtiers[0].n == 3 &&
+                   strcmp(vtiers[0].engines[0], "brave") == 0 &&
+                   strcmp(vtiers[0].engines[1], "duckduckgo") == 0 &&
+                   strcmp(vtiers[0].engines[2], "startpage") == 0 &&
+                   vtiers[1].n == 3 && strcmp(vtiers[1].engines[0], "qwant") == 0 &&
+                   strcmp(vtiers[1].engines[1], "ecosia") == 0 &&
+                   strcmp(vtiers[1].engines[2], "lilo") == 0 && vtiers[2].n == 4 &&
+                   strcmp(vtiers[2].engines[0], "google") == 0 &&
+                   strcmp(vtiers[2].engines[1], "bing") == 0 &&
+                   strcmp(vtiers[2].engines[2], "yandex") == 0 &&
+                   strcmp(vtiers[2].engines[3], "yahoo") == 0;
+    check(vlayout, "video tier table layout", "");
 
     {
         // offline capture parse: yandex organic results come from
@@ -918,6 +973,305 @@ static void test_engines(void) {
         apx_str_free(&big);
     }
 
+
+    {
+        // offline capture parse: bing video tiles carry the vrhm attribute
+        // json with murl (video), pgurl (page), smturl (poster), du
+        // (duration) and vt (title)
+        const char* page =
+            "<div class=\"vrhdata\" vrhm=\"{&quot;cid&quot;:&quot;vrptalgo&quot;,"
+            "&quot;smturl&quot;:&quot;https://th.bing.com/th?id=1&quot;,"
+            "&quot;du&quot;:&quot;00:27&quot;,"
+            "&quot;purl&quot;:&quot;/videos/riverview?mid=1&quot;,"
+            "&quot;murl&quot;:&quot;https://www.youtube.com/watch?v=j5-uNTHJhCk&quot;,"
+            "&quot;vt&quot;:&quot;Cats Caught In 4K&quot;,"
+            "&quot;crtnamemore&quot;:&quot;More Kunxeditz videos&quot;,"
+            "&quot;pgurl&quot;:&quot;https://www.youtube.com/watch?v=j5-uNTHJhCk&quot;}\">"
+            "</div>"
+            "<div class=\"vrhdata\" vrhm=\"{&quot;murl&quot;:&quot;https://v.zoo.org/clip2&quot;,"
+            "&quot;pgurl&quot;:&quot;https://zoo.org/clip2&quot;,"
+            "&quot;smturl&quot;:&quot;https://th.bing.com/th?id=2&quot;,"
+            "&quot;du&quot;:&quot;8:12&quot;,&quot;vt&quot;:&quot;Red panda grooming&quot;}\"></div>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "bing", ENGINES_VIDEOS, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "bing video capture parses 2 tiles", "");
+        if (engines_outcome_count(&o) >= 2) {
+            check(strcmp(apx_cstr(&o.videos[0].video_url),
+                         "https://www.youtube.com/watch?v=j5-uNTHJhCk") == 0,
+                  "bing murl extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].page_url),
+                         "https://www.youtube.com/watch?v=j5-uNTHJhCk") == 0,
+                  "bing pgurl extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].thumb_url), "https://th.bing.com/th?id=1") == 0,
+                  "bing smturl extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].duration), "00:27") == 0,
+                  "bing du extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].publisher), "Kunxeditz") == 0,
+                  "bing crtnamemore publisher extracted", "");
+            check(strcmp(apx_cstr(&o.videos[1].title), "Red panda grooming") == 0,
+                  "bing vt title extracted", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: yahoo video tiles carry data-referenceurl
+        // (watch page), data-origurl (embed), a poster img with the title in
+        // its alt, a time <p> with the duration and a tile-domain publisher
+        const char* page =
+            "<ul><li class=\"tile first Sr\" id=\"resitem-0\">"
+            "<a class=\"uds-border-radius-md video-tile\" "
+            "data-referenceurl=\"https://www.youtube.com/watch?v=AhA0q98CXIw\" "
+            "data-origurl=\"https://www.youtube.com/embed/AhA0q98CXIw?autoplay=0\">"
+            "<div><img src=\"https://up.yimg.com/ib/th?id=OVP.m_e7g&pid=Api\" "
+            "alt=\"Breathtaking and rare images of a red panda\">"
+            "<p class=\"text-on-color time right-2 bottom-2\">50:01</p></div>"
+            "<p class=\"tile-domain hidden\">YouTube</p>"
+            "<p class=\"tile-title webkit-clamp2\">Panda documentary</p>"
+            "<p>214.2K views</p></a></li></ul>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "yahoo", ENGINES_VIDEOS, page);
+        check(o.ok && engines_outcome_count(&o) == 1, "yahoo video capture parses 1 tile", "");
+        if (engines_outcome_count(&o) >= 1) {
+            check(strcmp(apx_cstr(&o.videos[0].video_url),
+                         "https://www.youtube.com/embed/AhA0q98CXIw?autoplay=0") == 0,
+                  "yahoo data-origurl extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].page_url),
+                         "https://www.youtube.com/watch?v=AhA0q98CXIw") == 0,
+                  "yahoo data-referenceurl extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].title),
+                         "Breathtaking and rare images of a red panda") == 0,
+                  "yahoo img alt title extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].duration), "50:01") == 0,
+                  "yahoo time duration extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].publisher), "YouTube") == 0,
+                  "yahoo tile-domain publisher extracted", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: brave videos live in the sveltekit payload
+        // with unquoted keys: results:[{title,url,video:{duration,publisher},
+        // thumbnail:{src}}]
+        const char* page =
+            "kit.start(app, element, {node_ids: [0, 19], data: ["
+            "{\"type\":\"data\",\"data\":{userAgent:{uaString:\"x\"}}},"
+            "(function(a,b){return {type:\"data\",data:{body:{response:{type:\"videos\","
+            "query:{original:\"red panda\"},results:["
+            "{title:\"Red panda facts\",url:\"https://zoo.org/panda\","
+            "description:\"d\","
+            "video:{duration:\"13:02\",views:null,creator:\"Learn about Animals\","
+            "publisher:\"YouTube\"},"
+            "thumbnail:{src:\"https://imgs.search.brave.com/t1\"}},"
+            "{title:\"Panda cub\",url:\"https://zoo.org/cub\","
+            "video:{duration:\"4:30\"},"
+            "thumbnail:{src:\"https://imgs.search.brave.com/t2\"}}]}}}}})(a,b)]});";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "brave", ENGINES_VIDEOS, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "brave video payload parses 2 tiles", "");
+        if (engines_outcome_count(&o) >= 2) {
+            check(strcmp(apx_cstr(&o.videos[0].page_url), "https://zoo.org/panda") == 0,
+                  "brave item url extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].thumb_url), "https://imgs.search.brave.com/t1") == 0,
+                  "brave thumbnail.src extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].duration), "13:02") == 0,
+                  "brave video.duration extracted", "");
+            check(strcmp(apx_cstr(&o.videos[0].publisher), "YouTube") == 0,
+                  "brave video.publisher extracted", "");
+            check(strcmp(apx_cstr(&o.videos[1].title), "Panda cub") == 0,
+                  "brave second item title extracted", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: duckduckgo videos answer v.js json with
+        // title, embed_url, content, image, duration (seconds) and publisher
+        const char* body =
+            "{\"results\":["
+            "{\"title\":\"Red panda\",\"embed_url\":\"https://www.youtube.com/embed/a\","
+            "\"content\":\"https://www.youtube.com/watch?v=a\","
+            "\"image\":\"https://i.ytimg.com/vi/a/hq720.jpg\",\"duration\":201,"
+            "\"publisher\":\"YouTube\"},"
+            "{\"title\":\"Cub\",\"embed_url\":\"https://www.youtube.com/embed/b\","
+            "\"content\":\"https://www.youtube.com/watch?v=b\","
+            "\"image\":\"https://i.ytimg.com/vi/b/hq720.jpg\",\"duration\":45}]}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "duckduckgo", ENGINES_VIDEOS, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "duckduckgo video json parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.videos[0].video_url), "https://www.youtube.com/embed/a") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].page_url), "https://www.youtube.com/watch?v=a") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].thumb_url), "https://i.ytimg.com/vi/a/hq720.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].duration), "3:21") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].publisher), "YouTube") == 0,
+                  "duckduckgo video fields extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: qwant and lilo videos answer the same v3
+        // envelope with a mainline of typed blocks
+        const char* body =
+            "{\"status\":\"success\",\"data\":{\"result\":{\"items\":{"
+            "\"mainline\":["
+            "{\"type\":\"videos\",\"items\":["
+            "{\"title\":\"Red panda\",\"url\":\"https://zoo.org/panda\","
+            "\"media\":\"https://api.qwant.com/v3/media/zoo\","
+            "\"thumbnail\":\"https://s1.qwant.com/t1\",\"duration\":201,"
+            "\"channel_name\":\"Zoo Channel\"},"
+            "{\"title\":\"Cub\",\"url\":\"https://zoo.org/cub\","
+            "\"media\":\"https://api.qwant.com/v3/media/cub\","
+            "\"thumbnail\":\"https://s1.qwant.com/t2\",\"duration\":45}]}]}}}}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "qwant", ENGINES_VIDEOS, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "qwant video json parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.videos[0].video_url), "https://api.qwant.com/v3/media/zoo") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].page_url), "https://zoo.org/panda") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].duration), "3:21") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].publisher), "Zoo Channel") == 0,
+                  "qwant video fields extracted", "");
+        engines_outcome_free(&o);
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "lilo", ENGINES_VIDEOS, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "lilo video json parses 2 items", "");
+        engines_outcome_free(&o);
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "qwant", ENGINES_VIDEOS,
+                              "{\"status\":\"error\",\"data\":{\"error_code\":50}}");
+        check(!o.ok && o.blocked, "qwant videos error envelope classifies as blocked", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: startpage videos embed an AppSerpVideos
+        // props document with url, videoUrl, thumbnailUrl and duration
+        const char* page =
+            "<script>React.createElement(UIStartpage.AppSerpVideos, "
+            "{\"render\":{\"presenter\":{\"regions\":{\"mainline\":["
+            "{\"display_type\":\"videos-bing\",\"results\":["
+            "{\"title\":\"Red panda\",\"url\":\"https://zoo.org/panda\","
+            "\"videoUrl\":\"https://www.zoo.org/embed/panda\","
+            "\"thumbnailUrl\":\"/av/proxy?pi=1\",\"duration\":\"3:21\"},"
+            "{\"title\":\"Cub\",\"url\":\"https://zoo.org/cub\","
+            "\"videoUrl\":\"https://www.zoo.org/embed/cub\",\"duration\":\"0:45\"}]},"
+            "{\"display_type\":\"web-google\",\"results\":[{\"title\":\"web\",\"url\":\"x\"}]}]}}}})"
+            ";</script>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "startpage", ENGINES_VIDEOS, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "startpage videos props parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.videos[0].video_url), "https://www.zoo.org/embed/panda") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].page_url), "https://zoo.org/panda") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].thumb_url),
+                             "https://www.startpage.com/av/proxy?pi=1") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].duration), "3:21") == 0,
+                  "startpage video fields extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: google video anchors carry /url? redirects;
+        // the poster img alt is the title and the block text hides a clock
+        const char* page =
+            "<div><a href=\"/url?q=https://www.youtube.com/watch%3Fv%3DWk3PdR9SM6o&sa=U\">"
+            "<img src=\"https://i.ytimg.com/vi/Wk3PdR9SM6o/hq720.jpg\" "
+            "alt=\"What is a Red Panda?\">"
+            "<span>13:02</span>YouTube</a>"
+            "<a href=\"/url?q=https://v.zoo.org%2Fclip2&sa=U\">"
+            "<img src=\"https://i.ytimg.com/vi/clip2/hq720.jpg\" alt=\"Panda grooming\">"
+            "<span>8:12</span></a></div>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "google", ENGINES_VIDEOS, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "google /url? capture parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.videos[0].video_url),
+                         "https://www.youtube.com/watch?v=Wk3PdR9SM6o") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].thumb_url),
+                             "https://i.ytimg.com/vi/Wk3PdR9SM6o/hq720.jpg") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].title), "What is a Red Panda?") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].duration), "13:02") == 0,
+                  "google video fields extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: yandex video batches carry "url" with
+        // "thumb", "title", "docUrl" and "duration" fields in a window
+        const char* body =
+            "{\"items\":[{"
+            "\"thumb\":{\"url\":\"https://avatars.mds.yandex.net/t1\"},"
+            "\"title\":\"Red panda photo\",\"duration\":201,"
+            "\"docUrl\":\"https://zoo.org/panda\","
+            "\"url\":\"https://stream.zoo.org/a/master.mpd\""
+            "},{\"title\":\"Cub\",\"duration\":45,"
+            "\"url\":\"https://stream.zoo.org/b/master.mpd\"}]}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "yandex", ENGINES_VIDEOS, body);
+        check(o.ok && engines_outcome_count(&o) == 2, "yandex video batch parses 2 items", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.videos[0].video_url), "https://stream.zoo.org/a/master.mpd") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].thumb_url), "https://avatars.mds.yandex.net/t1") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].page_url), "https://zoo.org/panda") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].duration), "3:21") == 0,
+                  "yandex url/thumb/docUrl/duration extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: ecosia videos hydrate a next.js state graph
+        // whose video objects are found by key name, whatever the layout
+        const char* page =
+            "<script id=\"__NEXT_DATA__\" type=\"application/json\">{"
+            "\"props\":{\"pageProps\":{\"data\":{\"videos\":["
+            "{\"title\":\"Red panda\",\"videoUrl\":\"https://www.zoo.org/embed/a\","
+            "\"thumbnailUrl\":\"https://cdn.ecosia.org/t1\",\"sourceUrl\":\"https://zoo.org/a\","
+            "\"duration\":201,\"publisher\":\"Zoo\"},"
+            "{\"title\":\"Cub\",\"videoUrl\":\"https://www.zoo.org/embed/b\","
+            "\"thumbnailUrl\":\"https://cdn.ecosia.org/t2\",\"duration\":45}]}}}}"
+            "</script>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "ecosia", ENGINES_VIDEOS, page);
+        check(o.ok && engines_outcome_count(&o) == 2, "ecosia next data parses 2 videos", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.videos[0].video_url), "https://www.zoo.org/embed/a") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].thumb_url), "https://cdn.ecosia.org/t1") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].page_url), "https://zoo.org/a") == 0 &&
+                      strcmp(apx_cstr(&o.videos[0].duration), "3:21") == 0,
+                  "ecosia video keys extracted", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // video captures cap at 25: more input than the cap keeps 25 items
+        apx_str big = {0};
+        apx_str_append_c(&big, "{\"results\":[");
+        for (int i = 0; i < 40; i++) {
+            if (i) apx_str_append_ch(&big, ',');
+            apx_str_append_c(&big, "{\"title\":\"v\",\"embed_url\":\"https://www.youtube.com/embed/");
+            apx_str_append_int(&big, i);
+            apx_str_append_c(&big, "\"}");
+        }
+        apx_str_append_c(&big, "]}");
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "duckduckgo", ENGINES_VIDEOS, apx_cstr(&big));
+        check(engines_outcome_count(&o) == 25, "video capture caps at 25 results", "");
+        engines_outcome_free(&o);
+        apx_str_free(&big);
+    }
+
     apx_str_free(&u);
 }
 
@@ -1239,6 +1593,18 @@ static size_t fb_count_web(const fake_backend* fb, size_t idx) {
     return n;
 }
 
+// count "type":"video" entries in one emitted result json
+static size_t fb_count_videos(const fake_backend* fb, size_t idx) {
+    const apx_str* j = &fb->emitted.items[idx];
+    size_t n = 0;
+    const char* pos = strstr(apx_cstr(j), "\"type\":\"video\"");
+    while (pos) {
+        n++;
+        pos = strstr(pos + 1, "\"type\":\"video\"");
+    }
+    return n;
+}
+
 // drive the event-driven tier machine through its scenarios with a fake backend
 static void test_runner(void) {
     printf("runner: event-driven tier machine\n");
@@ -1483,6 +1849,45 @@ static void test_runner(void) {
         search_runner_free(&r);
         fb_free(&fb);
     }
+
+    // video race: video tiers fire without mojeek and yep, a video
+    // outcome finalizes and the json carries video items
+    {
+        fake_backend fb;
+        fb_init(&fb);
+        search_runner r;
+        search_runner_init(&r, &fb.base);
+        search_runner_start(&r, ENGINES_VIDEOS, "panda", 1000, 3, 25, 0);
+        check(fb.launched.n == 3 && strcmp(apx_cstr(&fb.launched.items[0]), "brave@1:7000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[1]), "duckduckgo@1:7000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[2]), "startpage@1:7000") == 0,
+              "video tier 1 fires brave/duckduckgo/startpage", "");
+        engines_outcome o;
+        engines_outcome_init(&o);
+        fail_outcome(&o, "blocked page");
+        fb_complete(&fb, &r, 1, &o, 300);
+        fb_complete(&fb, &r, 2, &o, 300);
+        fb_complete(&fb, &r, 3, &o, 300);
+        engines_outcome_free(&o);
+        search_runner_on_timer(&r, fb_last_timer_id(&fb), 1000);
+        check(fb.launched.n == 6 && strcmp(apx_cstr(&fb.launched.items[3]), "qwant@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[4]), "ecosia@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[5]), "lilo@2:6000") == 0,
+              "video tier 2 fires qwant/ecosia/lilo only", "");
+        ok_videos_outcome(&o, 30);
+        fb_complete(&fb, &r, 4, &o, 1100);  // qwant answers with videos
+        engines_outcome_free(&o);
+        check(fb.emitted.n == 1, "video winner finalizes immediately", "");
+        check(util_contains(apx_cstr(&fb.emitted.items[0]), "\"kind\":\"videos\"") &&
+                  util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"qwant\""),
+              "video winner kind and engine recorded", "");
+        check(fb_count_videos(&fb, 0) == 25, "emitted videos honor the 25 limit", "");
+        check(!util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"mojeek\"") &&
+                  !util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"yep\""),
+              "mojeek and yep never fire for videos", "");
+        search_runner_free(&r);
+        fb_free(&fb);
+    }
 }
 
 // verify the json envelopes match what the CLI prints
@@ -1568,6 +1973,46 @@ static void test_result_json(void) {
                      "\"thumb_url\":\"https://tse.example.net/th?id=1\","
                      "\"page_url\":\"https://example.com/panda\",\"width\":1200,\"height\":800}]}") == 0,
               "image success envelope matches the CLI format", "");
+        apx_str_free(&j);
+        search_result_free(&r);
+    }
+    // video success envelope with one video result
+    {
+        search_result r;
+        search_result_init(&r);
+        r.ok = true;
+        r.kind = ENGINES_VIDEOS;
+        apx_str_assign_c(&r.engine, "bing");
+        r.tier = 3;
+        r.total_elapsed_ms = 511;
+        engines_video_result vd;
+        engines_video_result_init(&vd);
+        apx_str_assign_c(&vd.title, "Red panda");
+        apx_str_assign_c(&vd.video_url, "https://www.youtube.com/watch?v=a");
+        apx_str_assign_c(&vd.thumb_url, "https://i.ytimg.com/vi/a/hq720.jpg");
+        apx_str_assign_c(&vd.page_url, "https://www.youtube.com/watch?v=a");
+        apx_str_assign_c(&vd.duration, "13:02");
+        apx_str_assign_c(&vd.publisher, "YouTube");
+        vd.width = 480;
+        vd.height = 360;
+        if (r.videos_n == r.videos_cap) {
+            r.videos_cap = r.videos_cap ? r.videos_cap * 2 : 4;
+            r.videos = (engines_video_result*)realloc(r.videos,
+                                                      r.videos_cap * sizeof(engines_video_result));
+        }
+        r.videos[r.videos_n++] = vd;
+
+        apx_str j = {0};
+        search_result_json(&j, "panda", &r, 25, false);
+        check(strcmp(apx_cstr(&j),
+                     "{\"ok\":true,\"query\":\"panda\",\"kind\":\"videos\",\"engine\":\"bing\","
+                     "\"tier\":3,\"elapsed_ms\":511,\"results\":[{\"type\":\"video\","
+                     "\"title\":\"Red panda\",\"video_url\":\"https://www.youtube.com/watch?v=a\","
+                     "\"thumb_url\":\"https://i.ytimg.com/vi/a/hq720.jpg\","
+                     "\"page_url\":\"https://www.youtube.com/watch?v=a\","
+                     "\"duration\":\"13:02\",\"publisher\":\"YouTube\","
+                     "\"width\":480,\"height\":360}]}") == 0,
+              "video success envelope matches the CLI format", "");
         apx_str_free(&j);
         search_result_free(&r);
     }

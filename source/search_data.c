@@ -42,6 +42,22 @@ static const search_tier_info kImageTiers[] = {
 };
 #define K_IMAGE_TIER_COUNT (sizeof kImageTiers / sizeof kImageTiers[0])  // tier count
 
+// video tier 1: same fast ring, all three ship video flows
+static const char* const kVideoTier0[] = {"brave", "duckduckgo", "startpage"};
+// video tier 2: qwant-family engines and ecosia; mojeek (thin video coverage)
+// and yep (no video endpoint) never fire for videos
+static const char* const kVideoTier1[] = {"qwant", "ecosia", "lilo"};
+// video tier 3: the big engines, all with video endpoints
+static const char* const kVideoTier2[] = {"google", "bing", "yandex", "yahoo"};
+
+// video fallback order mirrors the web tiers one to one
+static const search_tier_info kVideoTiers[] = {
+    {kVideoTier0, sizeof kVideoTier0 / sizeof kVideoTier0[0]},  // tier 1 engines
+    {kVideoTier1, sizeof kVideoTier1 / sizeof kVideoTier1[0]},  // tier 2 engines
+    {kVideoTier2, sizeof kVideoTier2 / sizeof kVideoTier2[0]},  // tier 3 engines
+};
+#define K_VIDEO_TIER_COUNT (sizeof kVideoTiers / sizeof kVideoTiers[0])  // tier count
+
 // tier window units: tiers 1-2 get 1 unit, tier 3 gets 5
 static const int kWindows[] = {1, 1, 5};
 #define K_WINDOW_COUNT (sizeof kWindows / sizeof kWindows[0])  // number of windows
@@ -56,6 +72,12 @@ const search_tier_info* search_tiers(size_t* n_tiers) {
 const search_tier_info* search_image_tiers(size_t* n_tiers) {
     *n_tiers = K_IMAGE_TIER_COUNT;
     return kImageTiers;
+}
+
+// return the static video tier table and write the tier count
+const search_tier_info* search_video_tiers(size_t* n_tiers) {
+    *n_tiers = K_VIDEO_TIER_COUNT;
+    return kVideoTiers;
 }
 
 // return the static per-tier window units and their count
@@ -101,19 +123,25 @@ void search_result_free(search_result* r) {
     free(r->web);
     for (size_t i = 0; i < r->images_n; i++) engines_image_result_free(&r->images[i]);  // each image
     free(r->images);
+    for (size_t i = 0; i < r->videos_n; i++) engines_video_result_free(&r->videos[i]);  // each video
+    free(r->videos);
     for (size_t i = 0; i < r->attempts_n; i++) search_attempt_free(&r->attempts[i]); // attempts
     free(r->attempts);
     r->web = NULL;  // result array is gone
     r->web_n = r->web_cap = 0;
     r->images = NULL;  // image array is gone
     r->images_n = r->images_cap = 0;
+    r->videos = NULL;  // video array is gone
+    r->videos_n = r->videos_cap = 0;
     r->attempts = NULL;  // attempt array is gone
     r->attempts_n = r->attempts_cap = 0;
 }
 
 // number of results the result kind carries
 size_t search_result_count(const search_result* r) {
-    return r->kind == ENGINES_IMAGES ? r->images_n : r->web_n;  // kind-relevant
+    if (r->kind == ENGINES_IMAGES) return r->images_n;    // image count
+    if (r->kind == ENGINES_VIDEOS) return r->videos_n;    // video count
+    return r->web_n;                                       // web count
 }
 
 // remove duplicate urls in place: canonicalize each url and keep the
@@ -210,6 +238,53 @@ void search_dedupe_images(engines_image_result** v, size_t* n) {
     *n = out_n;  // count after dedupe
 }
 
+// remove duplicate video urls in place, keeping the first occurrence; the
+// thumb or page url never identifies a video, the target url does
+void search_dedupe_videos(engines_video_result** v, size_t* n) {
+    engines_video_result* out = NULL;  // kept results
+    size_t out_n = 0, out_cap = 0;
+    apx_str* seen = NULL;  // canonical keys of kept results
+    size_t seen_n = 0, seen_cap = 0;
+
+    for (size_t i = 0; i < *n; i++) {
+        apx_str key = {0};
+        url_canonical_key(&key, apx_cstr(&(*v)[i].video_url));  // canonical form
+        bool dup = false;
+        if (key.len == 0) {
+            dup = true;  // uncanonicalizable url, drop it
+        } else {
+            for (size_t k = 0; k < seen_n; k++) {  // scan kept keys
+                if (strcmp(apx_cstr(&seen[k]), apx_cstr(&key)) == 0) {
+                    dup = true;  // same canonical video seen before
+                    break;
+                }
+            }
+        }
+        if (dup) {
+            apx_str_free(&key);                    // not storing this key
+            engines_video_result_free(&(*v)[i]);  // free the dropped video
+            continue;
+        }
+        if (seen_n == seen_cap) {
+            seen_cap = seen_cap ? seen_cap * 2 : 16;  // grow the key array
+            seen = (apx_str*)realloc(seen, seen_cap * sizeof(apx_str));
+            if (!seen) apx_oom();
+        }
+        seen[seen_n++] = key;  // remember the canonical key
+        if (out_n == out_cap) {
+            out_cap = out_cap ? out_cap * 2 : 16;  // grow the video array
+            out = (engines_video_result*)realloc(out, out_cap * sizeof(engines_video_result));
+            if (!out) apx_oom();
+        }
+        out[out_n++] = (*v)[i];  // keep the original video
+    }
+    for (size_t i = 0; i < seen_n; i++) apx_str_free(&seen[i]);  // release keys
+    free(seen);
+    free(*v);  // the old array is replaced
+    *v = out;
+    *n = out_n;  // count after dedupe
+}
+
 // serialize the attempt trace as a json array
 static void attempts_json(apx_str* out, const search_result* r) {
     apx_str_append_ch(out, '[');
@@ -257,7 +332,9 @@ void search_result_json(apx_str* out, const char* query, const search_result* r,
     apx_str_append_c(out, "{\"ok\":true,\"query\":\"");  // success envelope
     json_escape(out, query);
     apx_str_append_c(out, "\",\"kind\":\"");
-    apx_str_append_c(out, r->kind == ENGINES_IMAGES ? "images" : "web");  // search kind
+    if (r->kind == ENGINES_IMAGES) apx_str_append_c(out, "images");       // image kind
+    else if (r->kind == ENGINES_VIDEOS) apx_str_append_c(out, "videos");  // video kind
+    else apx_str_append_c(out, "web");                                    // web kind
     apx_str_append_c(out, "\",\"engine\":\"");
     json_escape(out, apx_cstr(&r->engine));  // winning engine
     apx_str_append_c(out, "\",\"tier\":");
@@ -282,6 +359,28 @@ void search_result_json(apx_str* out, const char* query, const search_result* r,
             apx_str_append_int(out, r->images[i].width);  // pixel width
             apx_str_append_c(out, ",\"height\":");
             apx_str_append_int(out, r->images[i].height);  // pixel height
+            apx_str_append_c(out, "}");
+        }
+    } else if (r->kind == ENGINES_VIDEOS) {  // video items carry their own shape
+        for (size_t i = 0; i < r->videos_n; i++) {
+            if (n++ >= limit) break;                 // honor the result limit
+            if (n > 1) apx_str_append_ch(out, ',');  // comma between items
+            apx_str_append_c(out, "{\"type\":\"video\",\"title\":\"");
+            json_escape(out, apx_cstr(&r->videos[i].title));  // video title
+            apx_str_append_c(out, "\",\"video_url\":\"");
+            json_escape(out, apx_cstr(&r->videos[i].video_url));  // video target
+            apx_str_append_c(out, "\",\"thumb_url\":\"");
+            json_escape(out, apx_cstr(&r->videos[i].thumb_url));  // poster
+            apx_str_append_c(out, "\",\"page_url\":\"");
+            json_escape(out, apx_cstr(&r->videos[i].page_url));  // watch page
+            apx_str_append_c(out, "\",\"duration\":\"");
+            json_escape(out, apx_cstr(&r->videos[i].duration));  // clock text
+            apx_str_append_c(out, "\",\"publisher\":\"");
+            json_escape(out, apx_cstr(&r->videos[i].publisher));  // channel
+            apx_str_append_c(out, "\",\"width\":");
+            apx_str_append_int(out, r->videos[i].width);  // pixel width
+            apx_str_append_c(out, ",\"height\":");
+            apx_str_append_int(out, r->videos[i].height);  // pixel height
             apx_str_append_c(out, "}");
         }
     } else {

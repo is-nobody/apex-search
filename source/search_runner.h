@@ -51,7 +51,7 @@ struct search_runner {
     runner_slot* slots;              // attempt records, grows on demand
     size_t slots_n, slots_cap;       // used and allocated slot counts
     apx_str query;                   // current query text
-    engines_kind kind;               // web or image search kind
+    engines_kind kind;               // web, image or video search kind
     int tier_timeout_ms;             // window unit in milliseconds
     int max_cycles;                  // tier-cycle retries before giving up
     int limit;                       // max results serialized to json

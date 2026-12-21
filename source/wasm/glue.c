@@ -45,14 +45,15 @@ static char* apex_random_hex(void) { return apexw_random_hex_impl(); }
 // overridable hook so tests can pin deterministic hex output
 char* (*apex_random_hex_hook)(void) = apex_random_hex;
 
-// forward a spawn-attempt request to the js host hooks; kind is "web" or
-// "images" so pre-images hosts that ignore the extra argument keep working
+// forward a spawn-attempt request to the js host hooks; kind is "web",
+// "images" or "videos" so pre-images hosts that ignore the extra argument
+// keep working
 EM_JS(void, apexw_spawn_attempt_js, (int id, const char* engine, int tier,
                                     const char* query, int budgetMs, int kind), {
     var hooks = Module['apexSearchHooks'] || {};
     if (hooks.onSpawnAttempt)
         hooks.onSpawnAttempt(id, UTF8ToString(engine), tier, UTF8ToString(query), budgetMs,
-                             kind === 1 ? 'images' : 'web');
+                             kind === 1 ? 'images' : kind === 2 ? 'videos' : 'web');
 });
 
 // forward a timer arm to the js host hooks
@@ -156,8 +157,8 @@ static char* dup_cstring(const char* s, size_t n) {
 }
 
 // serialize an engines outcome plus timing as json for the js host; web
-// outcomes list web items, image outcomes list image items in the same
-// results array, each tagged with its type
+// outcomes list web items, image outcomes image items and video outcomes
+// video items in the same results array, each tagged with its type
 static void outcome_json(apx_str* j, const engines_outcome* out, int64_t elapsed_ms) {
     apx_str_clear(j);
     apx_str_append_c(j, "{\"ok\":");
@@ -167,7 +168,9 @@ static void outcome_json(apx_str* j, const engines_outcome* out, int64_t elapsed
     apx_str_append_c(j, ",\"timeout\":");
     apx_str_append_c(j, out->timeout ? "true" : "false");
     apx_str_append_c(j, ",\"kind\":\"");
-    apx_str_append_c(j, out->kind == ENGINES_IMAGES ? "images" : "web");
+    if (out->kind == ENGINES_IMAGES) apx_str_append_c(j, "images");
+    else if (out->kind == ENGINES_VIDEOS) apx_str_append_c(j, "videos");
+    else apx_str_append_c(j, "web");
     apx_str_append_c(j, "\",\"error\":\"");
     json_escape(j, apx_cstr(&out->error));  // escaped error text
     apx_str_append_c(j, "\",\"engine_info\":\"");
@@ -175,7 +178,28 @@ static void outcome_json(apx_str* j, const engines_outcome* out, int64_t elapsed
     apx_str_append_c(j, "\",\"elapsed_ms\":");
     apx_str_append_int(j, (long long)elapsed_ms);  // measured duration
     apx_str_append_c(j, ",\"results\":[");
-    if (out->kind == ENGINES_IMAGES) {          // one object per image result
+    if (out->kind == ENGINES_VIDEOS) {          // one object per video result
+        for (size_t i = 0; i < out->videos_n; i++) {
+            if (i) apx_str_append_ch(j, ',');          // comma between items
+            apx_str_append_c(j, "{\"type\":\"video\",\"title\":\"");
+            json_escape(j, apx_cstr(&out->videos[i].title));  // video title
+            apx_str_append_c(j, "\",\"video_url\":\"");
+            json_escape(j, apx_cstr(&out->videos[i].video_url));  // video target
+            apx_str_append_c(j, "\",\"thumb_url\":\"");
+            json_escape(j, apx_cstr(&out->videos[i].thumb_url));  // poster
+            apx_str_append_c(j, "\",\"page_url\":\"");
+            json_escape(j, apx_cstr(&out->videos[i].page_url));  // watch page
+            apx_str_append_c(j, "\",\"duration\":\"");
+            json_escape(j, apx_cstr(&out->videos[i].duration));  // clock text
+            apx_str_append_c(j, "\",\"publisher\":\"");
+            json_escape(j, apx_cstr(&out->videos[i].publisher));  // channel
+            apx_str_append_c(j, "\",\"width\":");
+            apx_str_append_int(j, out->videos[i].width);   // pixel width
+            apx_str_append_c(j, ",\"height\":");
+            apx_str_append_int(j, out->videos[i].height);  // pixel height
+            apx_str_append_c(j, "}");
+        }
+    } else if (out->kind == ENGINES_IMAGES) {   // one object per image result
         for (size_t i = 0; i < out->images_n; i++) {
             if (i) apx_str_append_ch(j, ',');          // comma between items
             apx_str_append_c(j, "{\"type\":\"image\",\"title\":\"");
@@ -227,9 +251,12 @@ static bool parse_outcome(const char* json, engines_outcome* out, int64_t* elaps
     out->blocked = json_bool_field(v, "blocked");
     out->timeout = json_bool_field(v, "timeout");
     const json_value* kind = json_get(v, "kind");  // absent in old envelopes: web
-    out->kind = json_is_string(kind) && strcmp(json_as_string(kind), "images") == 0
-                    ? ENGINES_IMAGES
-                    : ENGINES_WEB;
+    if (json_is_string(kind) && strcmp(json_as_string(kind), "images") == 0)
+        out->kind = ENGINES_IMAGES;               // image envelope
+    else if (json_is_string(kind) && strcmp(json_as_string(kind), "videos") == 0)
+        out->kind = ENGINES_VIDEOS;               // video envelope
+    else
+        out->kind = ENGINES_WEB;
     const json_value* err = json_get(v, "error");
     apx_str_assign(&out->error, err ? json_as_string(err) : "", err ? strlen(json_as_string(err)) : 0);
     const json_value* info = json_get(v, "engine_info");
@@ -244,9 +271,28 @@ static bool parse_outcome(const char* json, engines_outcome* out, int64_t* elaps
             if (!r) continue;  // holes are tolerated
             const json_value* f;
             const json_value* type = json_get(r, "type");
+            bool is_video = (json_is_string(type) && strcmp(json_as_string(type), "video") == 0) ||
+                            json_get(r, "video_url");
             bool is_image = (json_is_string(type) && strcmp(json_as_string(type), "image") == 0) ||
                            json_get(r, "image_url");
-            if (is_image) {  // image item: its own field set
+            if (is_video) {  // video item: its own field set
+                apx_str title = {0}, video = {0}, thumb = {0}, page = {0}, dur = {0}, pub = {0};
+                f = json_get(r, "title");
+                apx_str_assign_c(&title, f ? json_as_string(f) : "");
+                f = json_get(r, "video_url");
+                apx_str_assign_c(&video, f ? json_as_string(f) : "");
+                f = json_get(r, "thumb_url");
+                apx_str_assign_c(&thumb, f ? json_as_string(f) : "");
+                f = json_get(r, "page_url");
+                apx_str_assign_c(&page, f ? json_as_string(f) : "");
+                f = json_get(r, "duration");
+                apx_str_assign_c(&dur, f ? json_as_string(f) : "");
+                f = json_get(r, "publisher");
+                apx_str_assign_c(&pub, f ? json_as_string(f) : "");
+                int w = json_as_int(json_get(r, "width"), 0);   // pixel width
+                int h = json_as_int(json_get(r, "height"), 0);  // pixel height
+                engines_outcome_push_video(out, title, video, thumb, page, dur, pub, w, h);
+            } else if (is_image) {  // image item: its own field set
                 apx_str title = {0}, image = {0}, thumb = {0}, page = {0};
                 f = json_get(r, "title");
                 apx_str_assign_c(&title, f ? json_as_string(f) : "");
@@ -367,6 +413,15 @@ int apex_search_start_images(const char* query, int tier_timeout_ms, int max_cyc
     return 0;
 }
 
+// begin a video search from js; attempts come back via the host hooks
+int apex_search_start_videos(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
+    if (!query || !*query) return -1;  // reject empty queries
+    ensure_runner_init();
+    search_runner_start(&g_runner, ENGINES_VIDEOS, query, tier_timeout_ms, max_cycles, limit,
+                        util_steady_ms());
+    return 0;
+}
+
 // deliver an armed timer tick from js
 void apex_search_timer(int timer_id) {
     ensure_runner_init();
@@ -431,6 +486,24 @@ char* apex_attempt_run_images(const char* engine, const char* query, int budget_
     return result;
 }
 
+// run one video attempt synchronously and return its json; js frees it
+char* apex_attempt_run_videos(const char* engine, const char* query, int budget_ms) {
+    if (!engine || !query) {  // caller must pass both
+        static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
+        return dup_cstring(bad, sizeof bad - 1);
+    }
+    int64_t t0 = util_steady_ms();
+    engines_outcome out;
+    engines_outcome_init(&out);
+    engines_search(&out, engine, ENGINES_VIDEOS, query, budget_ms);
+    apx_str j = {0};
+    outcome_json(&j, &out, util_steady_ms() - t0);
+    engines_outcome_free(&out);
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    apx_str_free(&j);
+    return result;
+}
+
 // parse a captured engine page and return its json; js frees it
 char* apex_parse_capture(const char* engine, const char* body) {
     if (!engine || !body) {  // caller must pass both
@@ -465,12 +538,29 @@ char* apex_parse_capture_images(const char* engine, const char* body) {
     return result;
 }
 
+// parse a captured video page and return its json; js frees it
+char* apex_parse_capture_videos(const char* engine, const char* body) {
+    if (!engine || !body) {  // caller must pass both
+        static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
+        return dup_cstring(bad, sizeof bad - 1);
+    }
+    engines_outcome out;
+    engines_outcome_init(&out);
+    engines_parse_capture(&out, engine, ENGINES_VIDEOS, body);
+    apx_str j = {0};
+    outcome_json(&j, &out, 0);  // no timing for a pure parse
+    engines_outcome_free(&out);
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    apx_str_free(&j);
+    return result;
+}
+
 // run the known-answer test suite from js
 int apex_selftest(void) { return selftest_run_all(); }
 
 // version banner for the wasm build
 const char* apex_version(void) {
-    return "apex-search wasm (web + images, engine parity with native build)";
+    return "apex-search wasm (web + images + videos, engine parity with native build)";
 }
 
 // free a string the wasm side returned to js

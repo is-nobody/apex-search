@@ -50,10 +50,16 @@ void search_runner_free(search_runner* r) {
 // that will advance the race if nothing wins in time
 static void launch_tier(search_runner* r, size_t tier, int64_t now_ms) {
     size_t n_tiers = 0;
-    // the image race fires the image tier table: engines without image
-    // flows (mojeek, yep) never appear there
-    const search_tier_info* table =
-        r->kind == ENGINES_IMAGES ? search_image_tiers(&n_tiers) : search_tiers(&n_tiers);
+    // the image race fires the image tier table and the video race the video
+    // tier table: engines without the matching flow (mojeek, yep) never
+    // appear there
+    const search_tier_info* table;
+    if (r->kind == ENGINES_IMAGES)
+        table = search_image_tiers(&n_tiers);
+    else if (r->kind == ENGINES_VIDEOS)
+        table = search_video_tiers(&n_tiers);
+    else
+        table = search_tiers(&n_tiers);
     size_t n_windows = 0;
     const int* windows = search_tier_windows(&n_windows);  // windows in units
 
@@ -206,8 +212,15 @@ static void finalize(search_runner* r, runner_slot* winner, int64_t now_ms) {
     res.images_cap = winner->out.images_cap;
     winner->out.images = NULL;  // ownership moved to the result
     winner->out.images_n = winner->out.images_cap = 0;
+    res.videos = winner->out.videos;
+    res.videos_n = winner->out.videos_n;
+    res.videos_cap = winner->out.videos_cap;
+    winner->out.videos = NULL;  // ownership moved to the result
+    winner->out.videos_n = winner->out.videos_cap = 0;
     if (r->kind == ENGINES_IMAGES)
         search_dedupe_images(&res.images, &res.images_n);  // dedupe media urls
+    else if (r->kind == ENGINES_VIDEOS)
+        search_dedupe_videos(&res.videos, &res.videos_n);  // dedupe video urls
     else
         search_dedupe_web(&res.web, &res.web_n);  // drop duplicate urls
     res.total_elapsed_ms = now_ms - r->start_ms;
@@ -246,6 +259,8 @@ static void check_advance(search_runner* r, int64_t now_ms) {
     size_t n_tiers = 0;
     if (r->kind == ENGINES_IMAGES)
         search_image_tiers(&n_tiers);  // image tier table
+    else if (r->kind == ENGINES_VIDEOS)
+        search_video_tiers(&n_tiers);  // video tier table
     else
         search_tiers(&n_tiers);         // web tier table
     bool last_tier = r->tier + 1 == n_tiers;  // no fallback past tier 3

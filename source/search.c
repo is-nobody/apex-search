@@ -238,9 +238,15 @@ void search_run(search_result* res, engines_kind kind, const char* query, int ti
     res->kind = kind;                          // the result reports its kind
     int64_t start = util_steady_ms();  // total clock starts now
     size_t n_tiers = 0;
-    // images race over the image tier table: only engines with image flows
-    const search_tier_info* table =
-        kind == ENGINES_IMAGES ? search_image_tiers(&n_tiers) : search_tiers(&n_tiers);
+    // images race over the image tier table, videos over the video tier
+    // table: only engines with the matching flow
+    const search_tier_info* table;
+    if (kind == ENGINES_IMAGES)
+        table = search_image_tiers(&n_tiers);
+    else if (kind == ENGINES_VIDEOS)
+        table = search_video_tiers(&n_tiers);
+    else
+        table = search_tiers(&n_tiers);
     size_t n_windows = 0;
     const int* windows = search_tier_windows(&n_windows);  // windows in units
     if (tier_timeout_ms <= 0) tier_timeout_ms = 1000;      // sane default unit
@@ -317,8 +323,15 @@ void search_run(search_result* res, engines_kind kind, const char* query, int ti
                 res->images_cap = winner->out.images_cap;
                 winner->out.images = NULL;  // ownership moved to the result
                 winner->out.images_n = winner->out.images_cap = 0;
+                res->videos = winner->out.videos;
+                res->videos_n = winner->out.videos_n;
+                res->videos_cap = winner->out.videos_cap;
+                winner->out.videos = NULL;  // ownership moved to the result
+                winner->out.videos_n = winner->out.videos_cap = 0;
                 if (kind == ENGINES_IMAGES)
                     search_dedupe_images(&res->images, &res->images_n);  // dedupe media urls
+                else if (kind == ENGINES_VIDEOS)
+                    search_dedupe_videos(&res->videos, &res->videos_n);  // dedupe video urls
                 else
                     search_dedupe_web(&res->web, &res->web_n);  // drop duplicate urls
                 res->total_elapsed_ms = util_steady_ms() - start;

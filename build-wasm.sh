@@ -20,7 +20,7 @@ done < <(find source -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
 SOURCES+=(source/wasm/glue.c)
 ((${#SOURCES[@]})) || { echo "no sources found"; exit 1; }
 
-EXPORTS='_apex_search_start,_apex_search_start_images,_apex_search_timer,_apex_search_attempt_done,_apex_search_cancel,_apex_attempt_run,_apex_attempt_run_images,_apex_parse_capture,_apex_parse_capture_images,_apex_selftest,_apex_version,_apex_free,_malloc,_free'
+EXPORTS='_apex_search_start,_apex_search_start_images,_apex_search_start_videos,_apex_search_timer,_apex_search_attempt_done,_apex_search_cancel,_apex_attempt_run,_apex_attempt_run_images,_apex_attempt_run_videos,_apex_parse_capture,_apex_parse_capture_images,_apex_parse_capture_videos,_apex_selftest,_apex_version,_apex_free,_malloc,_free'
 
 mkdir -p "$OUT_DIR"
 

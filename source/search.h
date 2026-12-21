@@ -42,6 +42,8 @@ typedef struct search_result {
     size_t web_n, web_cap;            // result count and capacity
     engines_image_result* images;     // deduped image results
     size_t images_n, images_cap;      // image count and capacity
+    engines_video_result* videos;     // deduped video results
+    size_t videos_n, videos_cap;      // video count and capacity
     search_attempt* attempts;         // full attempt trace
     size_t attempts_n, attempts_cap;  // attempt count and capacity
     int64_t total_elapsed_ms;         // wall time of the whole search
@@ -65,6 +67,9 @@ const search_tier_info* search_tiers(size_t* n_tiers);
 // return the static image tier table and write the tier count to n_tiers;
 // only engines with an image flow are listed, in the same fallback order
 const search_tier_info* search_image_tiers(size_t* n_tiers);
+// return the static video tier table and write the tier count to n_tiers;
+// only engines with a video flow are listed, in the same fallback order
+const search_tier_info* search_video_tiers(size_t* n_tiers);
 // return the static per-tier window units and write the count to n
 const int* search_tier_windows(size_t* n);
 
@@ -72,6 +77,8 @@ const int* search_tier_windows(size_t* n);
 void search_dedupe_web(engines_web_result** v, size_t* n);
 // remove duplicate image urls in place, keeping the first occurrence
 void search_dedupe_images(engines_image_result** v, size_t* n);
+// remove duplicate video urls in place, keeping the first occurrence
+void search_dedupe_videos(engines_video_result** v, size_t* n);
 
 // serialize a whole search result to json, honoring limit and with_attempts
 void search_result_json(apx_str* out, const char* query, const search_result* r, int limit,
