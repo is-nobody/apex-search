@@ -19,7 +19,7 @@ This is the official repository for [Apex Search](https://github.com/is-nobody/a
 
 - **Runs Everywhere:** Native CLI binary for desktop, or compile to WebAssembly for browser-based usage with a JavaScript relay hook.
 
-- **Engine Coverage:** `brave`, `duckduckgo`, `startpage`, `mojeek`, `ecosia`, `yahoo`, `google`, `bing` — with automatic redirect unwrapping, bot-wall detection, and layout-agnostic fallback parsers.
+- **Engine Coverage:** `brave`, `duckduckgo`, `startpage`, `qwant`, `mojeek`, `ecosia`, `lilo`, `yep`, `google`, `bing`, `yandex`, `yahoo` — with automatic redirect unwrapping, bot-wall detection, and layout-agnostic fallback parsers.
 
 ## Quick Start
 ### Build from Source
@@ -42,11 +42,11 @@ Requires [Emscripten SDK](https://emscripten.org/) sourced first:
 ## Search Tiers
 Tiers fire on a strict stagger; whichever engine answers first wins:
 
-| Tier | Engines                                  | Window |
-|------|------------------------------------------|--------|
-| 1    | brave.com, duckduckgo.com, startpage.com | ~1s    |
-| 2    | mojeek.com, ecosia.org, yahoo.com        | ~1s    |
-| 3    | google.com, bing.com, mojeek.com         | ~5s    |
+| Tier | Engines                                                | Window |
+|------|--------------------------------------------------------|--------|
+| 1    | brave.com, duckduckgo.com, startpage.com               | ~1s    |
+| 2    | qwant.com, mojeek.com, ecosia.org, lilo.org, yep.com   | ~1s    |
+| 3    | google.com, bing.com, yandex.com, yahoo.com            | ~5s    |
 
 After tier 3, the cycle loops back to tier 1 (up to `--cycles` times).
 

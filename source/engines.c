@@ -167,7 +167,15 @@ static bool is_junk_link(const char* u, const char* host) {
                util_ends_with(apx_cstr(&h), "startpage.com") ||
                util_ends_with(apx_cstr(&h), "startmail.com") ||
                util_ends_with(apx_cstr(&h), "mojeek.com") ||
-               util_ends_with(apx_cstr(&h), "ecosia.org")) {
+               util_ends_with(apx_cstr(&h), "ecosia.org") ||
+               util_ends_with(apx_cstr(&h), "qwant.com") ||
+               util_ends_with(apx_cstr(&h), "lilo.org") ||
+               util_ends_with(apx_cstr(&h), "seznam.cz") ||
+               util_ends_with(apx_cstr(&h), "zbozi.cz") ||
+               util_ends_with(apx_cstr(&h), "yandex.com") ||
+               util_ends_with(apx_cstr(&h), "yandex.ru") ||
+               strcmp(apx_cstr(&h), "ya.ru") == 0 ||
+               util_ends_with(apx_cstr(&h), "yep.com")) {
         junk = true;                            // rival engine host
     }
     apx_str_free(&h);                           // free host copy
@@ -430,6 +438,21 @@ void engines_unwrap_redirect(apx_str* out, const char* u) {
                 apx_str_free(&dec);
                 goto done;
             }
+        }
+    }
+    // yandex clck wrappers keep the target in the u param, percent-encoded
+    if ((util_ends_with(apx_cstr(&p.host), "yandex.com") ||
+         util_ends_with(apx_cstr(&p.host), "yandex.ru") || util_ends_with(apx_cstr(&p.host), "ya.ru")) &&
+        util_starts_with(apx_cstr(&p.path), "/clck/")) {
+        if (url_get_param(&t, u, "u") && t.len) {  // target found in u
+            apx_str dec = {0};
+            util_percent_decode(&dec, apx_cstr(&t), t.len, false);  // undo percent escapes
+            if (dec.len && util_starts_with(apx_cstr(&dec), "http")) {  // looks like a url
+                apx_str_assign(out, apx_cstr(&dec), dec.len);
+                apx_str_free(&dec);
+                goto done;
+            }
+            apx_str_free(&dec);
         }
     }
     // generic case: an a1-prefixed base64 url in the u param
@@ -1619,6 +1642,411 @@ static void bing_parse(const html_document* doc, const http_response* resp, cons
     free(lis);
 }
 
+// builds a qwant search url for the v3 json api
+static void qwant_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://api.qwant.com/v3/search/web?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&count=10&locale=en_US&offset=0&device=desktop&safesearch=1&displayed=true");
+    apx_str_free(&enc);
+}
+
+// builds a lilo search url: lilo proxies the same v3 api from its own origin
+static void lilo_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://search.lilo.org/v3/search/web?q=");
+    apx_str_append_str(out, &enc);
+    apx_str_append_c(out, "&count=10&locale=en_US&offset=0&device=desktop&safesearch=1&displayed=true");
+    apx_str_free(&enc);
+}
+
+// parses a qwant/lilo v3 json body into web results, engine agnostic
+static void qwantish_parse_json(engines_outcome* out, const char* body) {
+    json_value* v = json_parse(body, 64);
+    if (!v) {                                    // body is not json at all
+        apx_str_assign_c(&out->error, "json parse failed");
+        return;
+    }
+    const json_value* data = json_get(v, "data");
+    const json_value* status = json_get(v, "status");
+    if (status && json_is_string(status) && strcmp(json_as_string(status), "error") == 0) {
+        // api walls answer 200/403 with a status:error envelope
+        const json_value* code = data ? json_get(data, "error_code") : NULL;
+        char buf[64];
+        snprintf(buf, sizeof buf, "blocked (error_code %d)", code ? json_as_int(code, 0) : 0);
+        apx_str_assign_c(&out->error, buf);
+        out->blocked = true;
+        json_value_free(v);
+        return;
+    }
+    const json_value* items = data ? json_get(json_get(data, "result"), "items") : NULL;
+    if (!items) {                                // unexpected envelope shape
+        apx_str_assign_c(&out->error, "no result items");
+        json_value_free(v);
+        return;
+    }
+    // web answers group results by mainline blocks typed web/ads/images/...
+    const json_value* mainline = json_get(items, "mainline");
+    for (size_t b = 0; mainline && b < json_size(mainline); b++) {
+        const json_value* row = json_at(mainline, b);
+        const json_value* type = json_get(row, "type");
+        if (type && json_is_string(type) && strcmp(json_as_string(type), "web") != 0)
+            continue;                            // keep only organic web blocks
+        const json_value* list = json_get(row, "items");
+        for (size_t i = 0; list && i < json_size(list); i++) {
+            const json_value* item = json_at(list, i);
+            const char* title = json_as_string(json_get(item, "title"));
+            const char* url = json_as_string(json_get(item, "url"));
+            const char* desc = json_as_string(json_get(item, "desc"));
+            if (!title[0] || !util_starts_with(url, "http")) continue;  // need a linkable result
+            apx_str t = {0}, u = {0}, d = {0}, display = {0};
+            apx_str_assign_c(&t, title);
+            apx_str_assign_c(&u, url);
+            apx_str_assign_c(&d, desc);
+            {
+                apx_str trunc = {0};
+                util_utf8_truncate(&trunc, apx_cstr(&d), 320);  // cap at 320 chars
+                apx_str_free(&d);
+                d = trunc;
+            }
+            url_breadcrumb(&display, url);       // pretty url
+            engines_outcome_push_web(out, t, u, display, d);
+        }
+    }
+    if (out->web_n == 0 && json_size(mainline) == 0) {
+        // news/videos style envelopes list items directly
+        const json_value* list = json_is_array(items) ? items : NULL;
+        for (size_t i = 0; list && i < json_size(list); i++) {
+            const json_value* item = json_at(list, i);
+            const char* title = json_as_string(json_get(item, "title"));
+            const char* url = json_as_string(json_get(item, "url"));
+            const char* desc = json_as_string(json_get(item, "desc"));
+            if (!title[0] || !util_starts_with(url, "http")) continue;
+            apx_str t = {0}, u = {0}, d = {0}, display = {0};
+            apx_str_assign_c(&t, title);
+            apx_str_assign_c(&u, url);
+            apx_str_assign_c(&d, desc);
+            {
+                apx_str trunc = {0};
+                util_utf8_truncate(&trunc, apx_cstr(&d), 320);
+                apx_str_free(&d);
+                d = trunc;
+            }
+            url_breadcrumb(&display, url);
+            engines_outcome_push_web(out, t, u, display, d);
+        }
+    }
+    json_value_free(v);
+}
+
+// shared custom flow for the qwant/lilo json api engines
+static void qwantish_run(engines_outcome* out, const char* query, int timeout_ms, const char* engine_id,
+                        void (*url_for)(apx_str*, const char*)) {
+    int64_t start = util_steady_ms();            // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);           // browser identity for the session
+
+    apx_str url = {0};
+    url_for(&url, query);                        // engine-specific api url
+    http_request req;
+    http_request_init(&req);
+    apx_str_assign(&req.url, apx_cstr(&url), url.len);
+    req.timeout_ms = ddg_left(start, timeout_ms);  // remaining budget
+    req.persona = (identity_persona*)malloc(sizeof(identity_persona));
+    if (!req.persona) apx_oom();                  // abort on OOM
+    identity_persona_init(req.persona);
+    identity_persona_copy(req.persona, &persona);  // reuse the same identity
+    // the browser fetches the api with xhr headers against its own origin
+    apx_str origin = {0};
+    apx_str_assign_c(&origin, strcmp(engine_id, "lilo") == 0 ? "https://search.lilo.org"
+                                                             : "https://www.qwant.com");
+    apx_kv_map_set(&req.headers, "Accept", "application/json, text/plain, */*",
+                   strlen("application/json, text/plain, */*"));
+    apx_kv_map_set(&req.headers, "Origin", apx_cstr(&origin), origin.len);
+    apx_str referer = {0};
+    apx_str_assign(&referer, apx_cstr(&origin), origin.len);
+    apx_str_append_ch(&referer, '/');            // referer is origin plus slash
+    apx_kv_map_set(&req.headers, "Referer", apx_cstr(&referer), referer.len);
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Dest", "empty", strlen("empty"));
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Mode", "cors", strlen("cors"));
+    apx_kv_map_set(&req.headers, "Sec-Fetch-Site",
+                   strcmp(engine_id, "lilo") == 0 ? "same-origin" : "same-site",
+                   strcmp(engine_id, "lilo") == 0 ? strlen("same-origin") : strlen("same-site"));
+
+    http_response r;
+    http_response_init(&r);
+    http_fetch(&r, &req);
+
+    engines_outcome_init(out);
+    fill_info(out, &r);                          // record diagnostics
+    if (r.error.len) {                           // transport error
+        apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+        out->timeout = util_icontains(apx_cstr(&r.error), "timeout");  // classify timeouts
+    } else if (r.body.len) {
+        qwantish_parse_json(out, apx_cstr(&r.body));  // extract the results
+        if (out->web_n > 0) {
+            out->ok = true;                      // results were parsed
+            apx_str_clear(&out->error);
+        } else if (!out->blocked && out->error.len == 0 && r.status != 200) {
+            char buf[64];
+            snprintf(buf, sizeof buf, "http status %d", r.status);
+            apx_str_assign_c(&out->error, buf);
+            out->blocked = (r.status == 403 || r.status == 429 || r.status == 503);
+        }
+    } else {
+        char buf[64];
+        snprintf(buf, sizeof buf, "http status %d", r.status);
+        apx_str_assign_c(&out->error, buf);
+        out->blocked = (r.status == 403 || r.status == 429 || r.status == 503);
+    }
+    http_response_free(&r);
+    http_request_free(&req);
+    apx_str_free(&url);
+    apx_str_free(&origin);
+    apx_str_free(&referer);
+    identity_persona_free(&persona);
+}
+
+// qwant flow: one call against the v3 json api
+static void qwant_web(engines_outcome* out, const char* query, int timeout_ms) {
+    qwantish_run(out, query, timeout_ms, "qwant", qwant_url);
+}
+
+// lilo flow: same api, proxied through the lilo origin
+static void lilo_web(engines_outcome* out, const char* query, int timeout_ms) {
+    qwantish_run(out, query, timeout_ms, "lilo", lilo_url);
+}
+
+// builds a yandex search url
+static void yandex_url(apx_str* out, const char* query) {
+    apx_str enc = {0};
+    q_encode(&enc, query);
+    apx_str_assign_c(out, "https://yandex.com/search/?text=");
+    apx_str_append_str(out, &enc);
+    apx_str_free(&enc);
+}
+
+// parses yandex results from serp-item blocks with organic title links
+static void yandex_parse(const html_document* doc, const http_response* resp, const char* base,
+                        engines_outcome* out) {
+    (void)resp;
+    // desktop serves li.serp-item, mobile renders div.serp-item: try both tags
+    for (int tag = 0; tag < 2; tag++) {
+        html_node** items = NULL;
+        size_t items_n = 0;
+        html_node_select(&doc->root, tag == 0 ? "li" : "div", "serp-item", &items, &items_n);
+        for (size_t i = 0; i < items_n; i++) {
+            html_node* item = items[i];
+            // organic title link: bem name first, legacy name second
+            html_node* a = html_node_select_first(item, "a", "OrganicTitle-Link");
+            if (!a) a = html_node_select_first(item, "a", "organic__url");
+            if (!a) continue;                       // not an organic result
+            apx_str href0 = {0}, href = {0}, un = {0}, title = {0}, display = {0}, snippet = {0};
+            attr_of(&href0, a, "href");
+            absolutize(&href, base, apx_cstr(&href0));  // make it absolute
+            engines_unwrap_redirect(&un, apx_cstr(&href));  // strip /clck/jsredir wrapper
+            // ad links travel through yabs/an hosts of the yandex family
+            if (!util_starts_with(apx_cstr(&un), "http") ||
+                is_junk_link(apx_cstr(&un), "yandex")) {  // ad or engine self-link: skip
+                apx_str_free(&href0);
+                apx_str_free(&href);
+                apx_str_free(&un);
+                apx_str_free(&title);
+                apx_str_free(&display);
+                apx_str_free(&snippet);
+                continue;
+            }
+            // title text lives in the LinkText span, else in the anchor itself
+            html_node* tspan = html_node_select_first(a, "span", "OrganicTitle-LinkText");
+            if (tspan) text_of(&title, tspan);
+            if (title.len == 0) text_of(&title, a);
+            url_breadcrumb(&display, apx_cstr(&un));  // pretty url
+            // snippet: bem span first, then legacy containers
+            html_node* sn = html_node_select_first(item, "span", "OrganicTextContentSpan");
+            if (!sn) sn = html_node_select_first(item, "div", "organic__content-wrapper");
+            if (!sn) sn = html_node_select_first(item, "div", "TextContainer");
+            if (sn) {
+                text_of(&snippet, sn);
+                apx_str trunc = {0};
+                util_utf8_truncate(&trunc, apx_cstr(&snippet), 320);  // cap at 320 chars
+                apx_str_free(&snippet);
+                snippet = trunc;
+            }
+            if (title.len && un.len) {
+                apx_str_free(&href0);
+                apx_str_free(&href);
+                engines_outcome_push_web(out, title, un, display, snippet);  // store the result
+            } else {
+                apx_str_free(&href0);
+                apx_str_free(&href);
+                apx_str_free(&un);
+                apx_str_free(&title);
+                apx_str_free(&display);
+                apx_str_free(&snippet);
+            }
+            if (out->web_n >= 30) {                 // cap of 30 results
+                free(items);
+                return;
+            }
+        }
+        free(items);
+        if (out->web_n > 0) return;                 // desktop parse succeeded
+    }
+}
+
+// strips html markup from a fragment by parsing it and taking the text
+static void strip_html_text(apx_str* out, const char* html) {
+    apx_str_clear(out);
+    if (!html || !html[0]) return;
+    html_document doc;
+    html_document_init(&doc);
+    if (!html_document_parse(&doc, html, strlen(html))) {  // bail on bad html
+        html_document_free(&doc);
+        apx_str_assign_c(out, html);               // fall back to raw text
+        return;
+    }
+    html_node_text_content(&doc.root, out);         // collect descendant text
+    util_trim(out);                                 // trim surrounding whitespace
+    html_document_free(&doc);
+}
+
+// parses a yep api json body: a top-level array whose second element
+// carries the web results under the key "results"
+static void yep_parse_json(engines_outcome* out, const char* body) {
+    json_value* v = json_parse(body, 64);
+    if (!v || !json_is_array(v)) {                 // not the expected envelope
+        if (v) json_value_free(v);
+        apx_str_assign_c(&out->error, "json parse failed");
+        return;
+    }
+    for (size_t e = 0; e < json_size(v); e++) {    // scan elements for results
+        const json_value* row = json_at(v, e);
+        if (!json_is_object(row)) continue;
+        const json_value* list = json_get(row, "results");
+        if (!json_is_array(list)) continue;
+        for (size_t i = 0; i < json_size(list); i++) {
+            const json_value* item = json_at(list, i);
+            const char* title = json_as_string(json_get(item, "title"));
+            const char* url = json_as_string(json_get(item, "url"));
+            const char* snippet = json_as_string(json_get(item, "snippet"));
+            if (!title[0] || !util_starts_with(url, "http")) continue;  // need a linkable result
+            apx_str t = {0}, u = {0}, s = {0}, display = {0};
+            apx_str_assign_c(&t, title);
+            apx_str_assign_c(&u, url);
+            strip_html_text(&s, snippet);           // snippets carry markup
+            {
+                apx_str trunc = {0};
+                util_utf8_truncate(&trunc, apx_cstr(&s), 320);  // cap at 320 chars
+                apx_str_free(&s);
+                s = trunc;
+            }
+            url_breadcrumb(&display, url);          // pretty url
+            engines_outcome_push_web(out, t, u, display, s);
+        }
+    }
+    json_value_free(v);
+}
+
+// yep flow: json api first, then the html page with the generic parser
+static void yep_web(engines_outcome* out, const char* query, int timeout_ms) {
+    int64_t start = util_steady_ms();              // budget clock for the flow
+    identity_persona persona;
+    identity_persona_init(&persona);
+    identity_generate(&persona, 0, 0);            // browser identity for the session
+
+    engines_outcome_init(out);
+
+    // primary: the json api the web app calls from yep.com
+    {
+        apx_str enc = {0};
+        q_encode(&enc, query);
+        http_request req;
+        http_request_init(&req);
+        apx_str_assign_c(&req.url, "https://api.yep.com/search?query=");
+        apx_str_append_str(&req.url, &enc);
+        apx_str_append_c(&req.url, "&safeSearch=strict&limit=20");
+        apx_str_free(&enc);
+        req.timeout_ms = ddg_left(start, timeout_ms);  // remaining budget
+        req.persona = (identity_persona*)malloc(sizeof(identity_persona));
+        if (!req.persona) apx_oom();               // abort on OOM
+        identity_persona_init(req.persona);
+        identity_persona_copy(req.persona, &persona);  // reuse the same identity
+        apx_kv_map_set(&req.headers, "Accept", "application/json, text/plain, */*",
+                       strlen("application/json, text/plain, */*"));
+        apx_kv_map_set(&req.headers, "Origin", "https://yep.com", strlen("https://yep.com"));
+        apx_kv_map_set(&req.headers, "Referer", "https://yep.com/", strlen("https://yep.com/"));
+        apx_kv_map_set(&req.headers, "x-csrf-protection", "1", 1);
+        apx_kv_map_set(&req.headers, "Sec-Fetch-Dest", "empty", strlen("empty"));
+        apx_kv_map_set(&req.headers, "Sec-Fetch-Mode", "cors", strlen("cors"));
+        apx_kv_map_set(&req.headers, "Sec-Fetch-Site", "same-site", strlen("same-site"));
+        http_response r;
+        http_response_init(&r);
+        http_fetch(&r, &req);
+        fill_info(out, &r);                        // record diagnostics
+        if (r.error.len) {                         // transport error
+            apx_str_assign(&out->error, apx_cstr(&r.error), r.error.len);
+            out->timeout = util_icontains(apx_cstr(&r.error), "timeout");  // classify timeouts
+        } else if (r.body.len) {
+            yep_parse_json(out, apx_cstr(&r.body));  // extract the results
+        }
+        if (out->web_n == 0 && !out->blocked &&
+            (r.status == 403 || r.status == 429 || r.status == 503 || looks_blocked(&r))) {
+            out->blocked = true;                  // the api stood behind a bot wall
+            apx_str_assign_c(&out->error, "blocked page");
+        } else if (out->web_n == 0 && out->error.len == 0 && r.status != 0) {
+            char buf[64];
+            snprintf(buf, sizeof buf, "http status %d", r.status);
+            apx_str_assign_c(&out->error, buf);
+            out->blocked = (r.status == 403 || r.status == 429 || r.status == 503);
+        }
+        http_response_free(&r);
+        http_request_free(&req);
+    }
+
+    // fallback: the server-rendered page, parsed by the generic pass
+    if (out->web_n == 0 && ddg_left(start, timeout_ms) > 300) {
+        apx_str enc = {0};
+        q_encode(&enc, query);
+        http_request req;
+        http_request_init(&req);
+        apx_str_assign_c(&req.url, "https://yep.com/web?q=");
+        apx_str_append_str(&req.url, &enc);
+        apx_str_free(&enc);
+        req.timeout_ms = ddg_left(start, timeout_ms);  // remaining budget
+        req.persona = (identity_persona*)malloc(sizeof(identity_persona));
+        if (!req.persona) apx_oom();               // abort on OOM
+        identity_persona_init(req.persona);
+        identity_persona_copy(req.persona, &persona);  // reuse the same identity
+        apx_kv_map_set(&req.headers, "Referer", "https://yep.com/", strlen("https://yep.com/"));
+        http_response r;
+        http_response_init(&r);
+        http_fetch(&r, &req);
+        if (r.error.len == 0 && r.status == 200 && !looks_blocked(&r)) {  // usable response
+            html_document doc;
+            html_document_init(&doc);
+            if (html_document_parse(&doc, apx_cstr(&r.body), r.body.len)) {
+                generic_web(&doc, r.final_url.len ? apx_cstr(&r.final_url) : apx_cstr(&req.url),
+                            "yep.com", out);       // layout-agnostic fallback
+                fill_info(out, &r);               // keep fallback diagnostics
+            }
+            html_document_free(&doc);
+        }
+        http_response_free(&r);
+        http_request_free(&req);
+    }
+
+    if (out->web_n > 0) {                          // results were parsed
+        out->ok = true;
+        apx_str_clear(&out->error);
+        out->timeout = false;
+        out->blocked = false;
+    }
+    identity_persona_free(&persona);
+}
+
 // engine table: id, url builder, html parser, custom runner
 static const engines_scraper kScrapers[] = {
     {"duckduckgo", NULL, NULL, ddg_web},           // custom flow only
@@ -1629,6 +2057,10 @@ static const engines_scraper kScrapers[] = {
     {"yahoo", yahoo_url, yahoo_parse, NULL},       // url and parse hooks
     {"google", google_url, google_parse, NULL},   // url and parse hooks
     {"bing", bing_url, bing_parse, NULL},         // url and parse hooks
+    {"qwant", NULL, NULL, qwant_web},              // json api flow
+    {"lilo", NULL, NULL, lilo_web},                // json api flow, lilo proxied
+    {"yandex", yandex_url, yandex_parse, NULL},   // url and parse hooks
+    {"yep", NULL, NULL, yep_web},                  // json api flow + html fallback
 };
 
 // returns the id list of all engines and sets *n to its length
@@ -1810,6 +2242,9 @@ void engines_parse_capture(engines_outcome* out, const char* engine_id, const ch
         : strcmp(engine_id, "ecosia") == 0    ? "www.ecosia.org"
         : strcmp(engine_id, "yahoo") == 0     ? "search.yahoo.com"
         : strcmp(engine_id, "google") == 0    ? "www.google.com"
+        : strcmp(engine_id, "qwant") == 0     ? "api.qwant.com"
+        : strcmp(engine_id, "lilo") == 0      ? "search.lilo.org"
+        : strcmp(engine_id, "yandex") == 0    ? "yandex.com"
                                               : "www.bing.com";
     apx_str base = {0};
     apx_str_assign_c(&base, "https://");         // synthesize a base url
@@ -1821,8 +2256,29 @@ void engines_parse_capture(engines_outcome* out, const char* engine_id, const ch
     fake.status = 200;
     apx_str_assign_c(&fake.body, body);
 
-    if (strcmp(engine_id, "duckduckgo") == 0) ddg_parse_web(&doc, out);  // ddg html variant
-    else sc->parse(&doc, &fake, apx_cstr(&base), out);
+    if (strcmp(engine_id, "duckduckgo") == 0) {  // ddg html variant
+        ddg_parse_web(&doc, out);
+    } else if (strcmp(engine_id, "qwant") == 0 || strcmp(engine_id, "lilo") == 0) {
+        // qwant and lilo captures are api json, not html
+        html_document_free(&doc);
+        qwantish_parse_json(out, body);
+        http_response_free(&fake);
+        apx_str_free(&base);
+        out->ok = engines_outcome_count(out) > 0;    // success when results exist
+        if (!out->ok && out->error.len == 0) apx_str_assign_c(&out->error, "no results parsed");
+        return;
+    } else if (strcmp(engine_id, "yep") == 0) {
+        // yep captures are api json, not html
+        html_document_free(&doc);
+        yep_parse_json(out, body);
+        http_response_free(&fake);
+        apx_str_free(&base);
+        out->ok = engines_outcome_count(out) > 0;    // success when results exist
+        if (!out->ok && out->error.len == 0) apx_str_assign_c(&out->error, "no results parsed");
+        return;
+    } else {
+        sc->parse(&doc, &fake, apx_cstr(&base), out);
+    }
     out->ok = engines_outcome_count(out) > 0;    // success when results exist
     if (!out->ok) apx_str_assign_c(&out->error, "no results parsed");
 

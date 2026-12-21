@@ -1,6 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 5 64 64" fill="none" aria-label="Apex">
-  <path d="M18 36 L18 58" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="32" cy="22" r="6" stroke="#FFFFFF" stroke-width="5"/>
-  <path d="M32 28 L32 53" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
-  <path d="M46 36 L46 58" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200" viewBox="0 0 1200 1200">
+<path d="M152 74 1299 2758 1356 2800 1759 2795 1795 2758 2937 95V42L2880 0L2601 19L2327 644L2291 668L792 666L509 42L454 0H214L168 24ZM949 1068 952 1030 985 1012H2109L2146 1037L1562 2399L1510 2378Z" transform="translate(103.553571 1050.000000) scale(0.321428571 -0.321428571)" fill="#FFFFFF"/>
 </svg>

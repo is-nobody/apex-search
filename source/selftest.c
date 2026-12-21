@@ -449,6 +449,10 @@ static void test_engines(void) {
     check(strcmp(apx_cstr(&u), "https://rust-lang.org/") == 0, "unwrap bing u=a1<base64url>", "");
     engines_unwrap_redirect(&u, "https://www.google.com/url?q=https%3A%2F%2Frust-lang.org%2F&sa=U");
     check(strcmp(apx_cstr(&u), "https://rust-lang.org/") == 0, "unwrap google /url?q=", "");
+    engines_unwrap_redirect(
+        &u, "https://yandex.com/clck/jsredir?from=yandex.com%3Bsearch%3Bweb%3B%3B&text=rust&"
+            "u=https%3A%2F%2Fwww.rust-lang.org%2F&state=A2YmQ4");
+    check(strcmp(apx_cstr(&u), "https://www.rust-lang.org/") == 0, "unwrap yandex clck u=", "");
     engines_unwrap_redirect(&u, "https://example.com/page");
     check(strcmp(apx_cstr(&u), "https://example.com/page") == 0, "unwrap passthrough", "");
 
@@ -496,13 +500,16 @@ static void test_engines(void) {
     bool layout = n_tiers == 3 && tiers[0].n == 3 &&
                   strcmp(tiers[0].engines[0], "brave") == 0 &&
                   strcmp(tiers[0].engines[1], "duckduckgo") == 0 &&
-                  strcmp(tiers[0].engines[2], "startpage") == 0 && tiers[1].n == 3 &&
-                  strcmp(tiers[1].engines[0], "mojeek") == 0 &&
-                  strcmp(tiers[1].engines[1], "ecosia") == 0 &&
-                  strcmp(tiers[1].engines[2], "yahoo") == 0 && tiers[2].n == 3 &&
+                  strcmp(tiers[0].engines[2], "startpage") == 0 && tiers[1].n == 5 &&
+                  strcmp(tiers[1].engines[0], "qwant") == 0 &&
+                  strcmp(tiers[1].engines[1], "mojeek") == 0 &&
+                  strcmp(tiers[1].engines[2], "ecosia") == 0 &&
+                  strcmp(tiers[1].engines[3], "lilo") == 0 &&
+                  strcmp(tiers[1].engines[4], "yep") == 0 && tiers[2].n == 4 &&
                   strcmp(tiers[2].engines[0], "google") == 0 &&
                   strcmp(tiers[2].engines[1], "bing") == 0 &&
-                  strcmp(tiers[2].engines[2], "mojeek") == 0;
+                  strcmp(tiers[2].engines[2], "yandex") == 0 &&
+                  strcmp(tiers[2].engines[3], "yahoo") == 0;
     check(layout, "tier table layout", "");
 
     size_t n_windows = 0;
@@ -513,12 +520,89 @@ static void test_engines(void) {
     size_t n_ids = 0;
     const char* const* ids = engines_ids(&n_ids);
     const char* want[] = {"duckduckgo", "brave", "startpage", "mojeek",
-                          "ecosia", "yahoo", "google", "bing"};
-    bool ids_ok = n_ids == 8;
+                          "ecosia", "yahoo", "google", "bing", "qwant",
+                          "lilo", "yandex", "yep"};
+    bool ids_ok = n_ids == 12;
     if (ids_ok)
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 12; i++)
             if (strcmp(ids[i], want[i]) != 0) ids_ok = false;
     check(ids_ok, "engine registry", "");
+
+    {
+        // offline capture parse: yandex organic results come from
+        // li.serp-item blocks with OrganicTitle-Link anchors
+        const char* page =
+            "<ul id=\"search-result\">"
+            "<li class=\"serp-item\"><h2 class=\"organic__title\">"
+            "<a class=\"organic__url OrganicTitle-Link\" href=\"https://www.rust-lang.org/\">"
+            "<span class=\"OrganicTitle-LinkText\">Rust Programming Language</span></a></h2>"
+            "<div class=\"TextContainer\">A systems programming language.</div></li>"
+            "<li class=\"serp-item\"><h2><a class=\"organic__url\" "
+            "href=\"https://yandex.com/clck/jsredir?u=https%3A%2F%2Fdoc.rust-lang.org%2F\">"
+            "The Rust Book</a></h2><div class=\"TextContainer\">Learn Rust.</div></li>"
+            "<li class=\"serp-item\"><h2><a class=\"Link\" "
+            "href=\"https://an.yandex.ru/count/x\">Ad</a></h2></li>"
+            "</ul>";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "yandex", page);
+        check(o.ok && engines_outcome_count(&o) == 2, "yandex capture parses 2 results", "");
+        if (engines_outcome_count(&o) >= 2) {
+            check(strcmp(apx_cstr(&o.web[0].url), "https://www.rust-lang.org/") == 0,
+                  "yandex direct url kept", "");
+            check(strcmp(apx_cstr(&o.web[1].url), "https://doc.rust-lang.org/") == 0,
+                  "yandex clck url unwrapped", "");
+        }
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: qwant and lilo share the v3 json envelope
+        const char* body =
+            "{\"status\":\"success\",\"data\":{\"result\":{\"items\":{\"mainline\":["
+            "{\"type\":\"web\",\"items\":["
+            "{\"title\":\"Rust Programming Language\",\"url\":\"https://www.rust-lang.org/\","
+            "\"desc\":\"A language empowering everyone to build reliable software.\"},"
+            "{\"title\":\"GitHub - rust-lang/rust\",\"url\":\"https://github.com/rust-lang/rust\","
+            "\"desc\":\"Empowering everyone to build reliable software.\"}]},"
+            "{\"type\":\"ads\",\"items\":[{\"title\":\"ad\",\"url\":\"https://ads.example/\","
+            "\"desc\":\"ad\"}]}]}}}}";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "qwant", body);
+        check(o.ok && engines_outcome_count(&o) == 2, "qwant capture parses 2 web results", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(strcmp(apx_cstr(&o.web[0].url), "https://www.rust-lang.org/") == 0,
+                  "qwant url extracted", "");
+        engines_outcome_free(&o);
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "lilo", body);
+        check(o.ok && engines_outcome_count(&o) == 2, "lilo capture parses 2 web results", "");
+        engines_outcome_free(&o);
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "qwant", "{\"status\":\"error\",\"data\":{\"error_code\":50}}");
+        check(!o.ok && o.blocked, "qwant error envelope classifies as blocked", "");
+        engines_outcome_free(&o);
+    }
+
+    {
+        // offline capture parse: yep answers with a top-level json array
+        const char* body =
+            "[{\"type\":\"ok\"},{\"results\":["
+            "{\"title\":\"Rust Programming Language\",\"url\":\"https://www.rust-lang.org/\","
+            "\"snippet\":\"<b>Rust</b> is a systems programming language.\"},"
+            "{\"title\":\"Learn Rust\",\"url\":\"https://doc.rust-lang.org/\","
+            "\"snippet\":\"The Rust book.\"}]}]";
+        engines_outcome o;
+        engines_outcome_init(&o);
+        engines_parse_capture(&o, "yep", body);
+        check(o.ok && engines_outcome_count(&o) == 2, "yep capture parses 2 results", "");
+        if (engines_outcome_count(&o) >= 1)
+            check(util_contains(apx_cstr(&o.web[0].snippet), "systems programming") &&
+                      !util_contains(apx_cstr(&o.web[0].snippet), "<b>"),
+                  "yep snippet html stripped", "");
+        engines_outcome_free(&o);
+    }
 
     apx_str_free(&u);
 }
@@ -883,13 +967,15 @@ static void test_runner(void) {
         check(fb.emitted.n == 0, "no winner while tier 1 exhausted", "");
         int t1 = fb_last_timer_id(&fb);
         search_runner_on_timer(&r, t1, 1000);
-        check(fb.launched.n == 6 && strcmp(apx_cstr(&fb.launched.items[3]), "mojeek@2:6000") == 0 &&
-                  strcmp(apx_cstr(&fb.launched.items[4]), "ecosia@2:6000") == 0 &&
-                  strcmp(apx_cstr(&fb.launched.items[5]), "yahoo@2:6000") == 0,
+        check(fb.launched.n == 8 && strcmp(apx_cstr(&fb.launched.items[3]), "qwant@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[4]), "mojeek@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[5]), "ecosia@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[6]), "lilo@2:6000") == 0 &&
+                  strcmp(apx_cstr(&fb.launched.items[7]), "yep@2:6000") == 0,
               "tier 2 fires at window end with remaining budget", "");
         check(fb_last_timer_delay(&fb) == 1000, "tier 2 window armed", "");
         ok_outcome(&o, 1);
-        fb_complete(&fb, &r, 4, &o, 1100);
+        fb_complete(&fb, &r, 5, &o, 1100);
         engines_outcome_free(&o);
         check(fb.emitted.n == 1 &&
                   util_contains(apx_cstr(&fb.emitted.items[0]), "\"engine\":\"mojeek\""),
@@ -898,7 +984,7 @@ static void test_runner(void) {
         fb_free(&fb);
     }
 
-    // tier 3 skips mojeek while its tier 2 request is still in flight
+    // tier 3 fires all four engines at its window, qwant still in flight
     {
         fake_backend fb;
         fb_init(&fb);
@@ -914,12 +1000,16 @@ static void test_runner(void) {
         search_runner_on_timer(&r, fb_last_timer_id(&fb), 1000);
         fb_complete(&fb, &r, 5, &o, 1500);
         fb_complete(&fb, &r, 6, &o, 1500);
+        fb_complete(&fb, &r, 7, &o, 1500);
+        fb_complete(&fb, &r, 8, &o, 1500);
         search_runner_on_timer(&r, fb_last_timer_id(&fb), 2000);
         engines_outcome_free(&o);
-        bool only_google_bing = fb.launched.n == 8 &&
-                                strcmp(apx_cstr(&fb.launched.items[6]), "google@3:5000") == 0 &&
-                                strcmp(apx_cstr(&fb.launched.items[7]), "bing@3:5000") == 0;
-        check(only_google_bing, "tier 3 skips mojeek while its tier 2 request is in flight", "");
+        bool all_four = fb.launched.n == 12 &&
+                        strcmp(apx_cstr(&fb.launched.items[8]), "google@3:5000") == 0 &&
+                        strcmp(apx_cstr(&fb.launched.items[9]), "bing@3:5000") == 0 &&
+                        strcmp(apx_cstr(&fb.launched.items[10]), "yandex@3:5000") == 0 &&
+                        strcmp(apx_cstr(&fb.launched.items[11]), "yahoo@3:5000") == 0;
+        check(all_four, "tier 3 fires all four engines at window end", "");
         check(fb_last_timer_delay(&fb) == 5000, "tier 3 window armed at five units", "");
         search_runner_free(&r);
         fb_free(&fb);
@@ -940,7 +1030,7 @@ static void test_runner(void) {
         while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 1400);
         search_runner_on_timer(&r, fb_last_timer_id(&fb), 2000);
         while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 2100);
-        check(fb.launched.n == 12, "cycle 2 tier 1 fires without waiting", "");
+        check(fb.launched.n == 15, "cycle 2 tier 1 fires without waiting", "");
         while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 2200);
         search_runner_on_timer(&r, fb_last_timer_id(&fb), 3100);
         while (fb.pending_n) fb_complete(&fb, &r, fb.pending[0], &o, 3200);
@@ -950,7 +1040,7 @@ static void test_runner(void) {
         check(fb.emitted.n == 1 && util_starts_with(apx_cstr(&fb.emitted.items[0]), "{\"ok\":false") &&
                   util_contains(apx_cstr(&fb.emitted.items[0]), "all tiers failed after 2 cycle(s)"),
               "exhausted cycles fail with the native error", "");
-        check(fb.launched.n == 18, "two full cycles fire 18 attempts", "");
+        check(fb.launched.n == 24, "two full cycles fire 24 attempts", "");
         search_runner_free(&r);
         fb_free(&fb);
     }

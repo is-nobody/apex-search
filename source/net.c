@@ -141,6 +141,11 @@ static void push_cstr(apx_str_vec* v, const char* z) {
     apx_str_vec_push(v, s);
 }
 
+// deep-copies every string of src into dst, so dst owns its buffers
+static void push_cstr_vec(apx_str_vec* dst, const apx_str_vec* src) {
+    for (size_t i = 0; i < src->n; i++) push_cstr(dst, apx_cstr(&src->items[i]));
+}
+
 // resolves a host into address strings, ipv4 first then ipv6, capped at 8
 static void resolve_locked(apx_str_vec* out, const char* host) {
     struct addrinfo hints, *res = NULL;
@@ -168,9 +173,9 @@ static void resolve_locked(apx_str_vec* out, const char* host) {
     }
     freeaddrinfo(res);
     // emit v4 first so happy-eyeballs style dialing prefers ipv4
-    for (size_t i = 0; i < v4.n; i++) apx_str_vec_push(out, v4.items[i]);
+    push_cstr_vec(out, &v4);                    // deep copies, safe to free below
     apx_str_vec_free(&v4);
-    for (size_t i = 0; i < v6.n; i++) apx_str_vec_push(out, v6.items[i]);
+    push_cstr_vec(out, &v6);
     apx_str_vec_free(&v6);
 }
 

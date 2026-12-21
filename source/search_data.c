@@ -13,16 +13,16 @@
 
 // tier 1: privacy-friendly engines that usually answer fastest
 static const char* const kTier0[] = {"brave", "duckduckgo", "startpage"};
-// tier 2: the second fallback ring
-static const char* const kTier1[] = {"mojeek", "ecosia", "yahoo"};
+// tier 2: the second fallback ring, independent indexes
+static const char* const kTier1[] = {"qwant", "mojeek", "ecosia", "lilo", "yep"};
 // tier 3: the big engines, given the longest window
-static const char* const kTier2[] = {"google", "bing", "mojeek"};
+static const char* const kTier2[] = {"google", "bing", "yandex", "yahoo"};
 
 // fallback order: tier 1 fired first, tier 3 last
 static const search_tier_info kTiers[] = {
-    {kTier0, 3},  // tier 1 engines
-    {kTier1, 3},  // tier 2 engines
-    {kTier2, 3},  // tier 3 engines
+    {kTier0, sizeof kTier0 / sizeof kTier0[0]},  // tier 1 engines
+    {kTier1, sizeof kTier1 / sizeof kTier1[0]},  // tier 2 engines
+    {kTier2, sizeof kTier2 / sizeof kTier2[0]},  // tier 3 engines
 };
 #define K_TIER_COUNT (sizeof kTiers / sizeof kTiers[0])  // number of tiers
 

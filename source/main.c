@@ -29,7 +29,8 @@ static const char* const kUsage =
     "  -c, --cycles N                     tier-cycle retries before giving up\n"
     "                                    (default: 3; tier 3 loops back to tier 1)\n"
     "  -e, --engine ID                   query exactly one engine (brave, duckduckgo,\n"
-    "                                    startpage, mojeek, ecosia, yahoo, google, bing)\n"
+    "                                    startpage, mojeek, ecosia, yahoo, google, bing,\n"
+    "                                    qwant, lilo, yandex, yep)\n"
     "  -v, --verbose                     show the tier fallback trace\n"
     "  -n, --limit N                     print at most N results (default: 20)\n"
     "  -h, --help                        this help\n"
@@ -47,10 +48,10 @@ static const char* const kUsage =
     "    instead of a constant that would mark every request as one client.\n"
     "  * APEX_PRIVACY=off pins the legacy fixed fingerprint for debugging.\n"
     "\n"
-    "Tiers (3 engines fired simultaneously per tier, in fallback order):\n"
-    "  1  brave.com, duckduckgo.com, startpage.com   (~1s window, then fall back)\n"
-    "  2  mojeek.com, ecosia.org, yahoo.com          (~1s window, then fall back)\n"
-    "  3  google.com, bing.com, mojeek.com            (~5s window, then cycle to tier 1)\n"
+    "Tiers (engines fired simultaneously per tier, in fallback order):\n"
+    "  1  brave.com, duckduckgo.com, startpage.com              (~1s window, then fall back)\n"
+    "  2  qwant.com, mojeek.com, ecosia.org, lilo.org, yep.com   (~1s window, then fall back)\n"
+    "  3  google.com, bing.com, yandex.com, yahoo.com  (~5s window, then cycle to tier 1)\n"
     "\n"
     "Tiers fire on a strict stagger; whichever engine answers first wins.\n";
 
@@ -262,7 +263,7 @@ int main(int argc, char** argv) {
             if (strcmp(ids[i], apx_cstr(&engine)) == 0) known = true;  // recognized id
         if (!known) {
             fprintf(stderr, "unknown engine '%s' (try: brave, duckduckgo, startpage, mojeek, "
-                            "ecosia, yahoo, google, bing)\n",
+                            "ecosia, yahoo, google, bing, qwant, lilo, yandex, yep)\n",
                     apx_cstr(&engine));
             apx_str_free(&query);
             apx_str_free(&output);
