@@ -1,6 +1,6 @@
 // source/inflate.c
-// Implementation of Inflate for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Inflate for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "inflate.h"

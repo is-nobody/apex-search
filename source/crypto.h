@@ -1,10 +1,10 @@
 // source/crypto.h
-// Interface of Crypto for Apex Search
-// https://github.com/is-nobody/apex-search
+// Interface of Crypto for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_CRYPTO_H
-#define APEX_CRYPTO_H
+#ifndef SINTER_CRYPTO_H
+#define SINTER_CRYPTO_H
 
 #include <stdbool.h>
 #include <stddef.h>

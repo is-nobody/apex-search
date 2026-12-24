@@ -1,6 +1,6 @@
 // source/http.c
-// Implementation of HTTP for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of HTTP for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "http.h"
@@ -271,8 +271,8 @@ static bool wire_exchange(const char* scheme, const char* host, const char* port
             goto done;
         }
     }
-    if (getenv("APEX_DEBUG_HTTP")) {                // verbose connection logging
-        fprintf(stderr, "[apex-http] connected to %s:%u (tls=%d)\n", host, (unsigned)p,
+    if (getenv("SINTER_DEBUG_HTTP")) {                // verbose connection logging
+        fprintf(stderr, "[sinter-http] connected to %s:%u (tls=%d)\n", host, (unsigned)p,
                 (int)tls_conn);
     }
 
@@ -727,8 +727,8 @@ void http_fetch(http_response* out, const http_request* req_in) {
                 done = true;
                 break;
             } else {
-                if (getenv("APEX_DEBUG_HTTP"))
-                    fprintf(stderr, "[apex-http] h2 fell back to http/1.1: %s\n",
+                if (getenv("SINTER_DEBUG_HTTP"))
+                    fprintf(stderr, "[sinter-http] h2 fell back to http/1.1: %s\n",
                             apx_cstr(&resp.error));
                 http_response_reset(&resp);          // wipe the h2 failure, try 1.1
             }
@@ -752,8 +752,8 @@ void http_fetch(http_response* out, const http_request* req_in) {
             build_request(&request, apx_cstr(&method), apx_cstr(&target),
                           apx_cstr(&host_and_port), &req, &cookie_line);
 
-            if (getenv("APEX_DEBUG_HTTP")) {         // verbose request dump
-                fprintf(stderr, "[apex-http] --- request to %s:%s ---\n%s--- end ---\n",
+            if (getenv("SINTER_DEBUG_HTTP")) {         // verbose request dump
+                fprintf(stderr, "[sinter-http] --- request to %s:%s ---\n%s--- end ---\n",
                         apx_cstr(&parsed.host), apx_cstr(&port), apx_cstr(&request));
             }
 

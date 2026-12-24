@@ -1,10 +1,10 @@
 // source/tls.h
-// Interface of TLS for Apex Search
-// https://github.com/is-nobody/apex-search
+// Interface of TLS for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_TLS_H
-#define APEX_TLS_H
+#ifndef SINTER_TLS_H
+#define SINTER_TLS_H
 
 #include <stdbool.h>
 #include <stddef.h>

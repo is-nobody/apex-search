@@ -1,6 +1,6 @@
 // source/main.c
-// Implementation of CLI entry point for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of CLI entry point for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include <stdio.h>
@@ -16,13 +16,13 @@
 
 // usage, privacy posture and tier map printed by --help
 static const char* const kUsage =
-    "apex-search — tiered meta-search over public engines (no APIs, no ads)\n"
+    "sinter-search — tiered meta-search over public engines (no APIs, no ads)\n"
     "\n"
     "Usage:\n"
-    "  apex QUERY [options]              search the web\n"
-    "  apex QUERY --images               search images instead of the web\n"
-    "  apex QUERY --videos               search videos instead of the web\n"
-    "  apex --selftest                    run known-answer tests\n"
+    "  sinter QUERY [options]              search the web\n"
+    "  sinter QUERY --images               search images instead of the web\n"
+    "  sinter QUERY --videos               search videos instead of the web\n"
+    "  sinter --selftest                    run known-answer tests\n"
     "\n"
     "Options:\n"
     "  -o, --output plain|json            output format (default: plain)\n"
@@ -53,7 +53,7 @@ static const char* const kUsage =
     "    search to the next.\n"
     "  * TLS ClientHello GREASE values rotate per connection (Chrome-style)\n"
     "    instead of a constant that would mark every request as one client.\n"
-    "  * APEX_PRIVACY=off pins the legacy fixed fingerprint for debugging.\n"
+    "  * SINTER_PRIVACY=off pins the legacy fixed fingerprint for debugging.\n"
     "\n"
     "Tiers (engines fired simultaneously per tier, in fallback order):\n"
     "  1  brave.com, duckduckgo.com, startpage.com              (~1s window, then fall back)\n"
@@ -133,7 +133,7 @@ static int cmd_search(const char* query, const char* engine_filter, bool json_ou
             printf("%s\n", apx_cstr(&j));
             apx_str_free(&j);
         } else {
-            fprintf(stderr, "apex: %s\n", r.error.len ? apx_cstr(&r.error) : "no results");
+            fprintf(stderr, "sinter: %s\n", r.error.len ? apx_cstr(&r.error) : "no results");
             if (verbose)  // print the fallback trace
                 for (size_t i = 0; i < r.attempts_n; i++) {
                     const search_attempt* a = &r.attempts[i];

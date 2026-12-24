@@ -1,6 +1,6 @@
 // source/url.c
-// Implementation of URL for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of URL for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "url.h"

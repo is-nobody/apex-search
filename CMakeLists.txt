@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(apex-search LANGUAGES C)
+project(sinter-search LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -12,17 +12,17 @@ endif()
 add_compile_options(-Wall -Wextra)
 add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
-file(GLOB APEX_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/source/*.c)
+file(GLOB SINTER_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/source/*.c)
 
-add_executable(apex ${APEX_SOURCES})
+add_executable(sinter ${SINTER_SOURCES})
 
 find_package(Threads REQUIRED)
-target_link_libraries(apex PRIVATE Threads::Threads)
+target_link_libraries(sinter PRIVATE Threads::Threads)
 
-install(TARGETS apex RUNTIME DESTINATION bin)
+install(TARGETS sinter RUNTIME DESTINATION bin)
 
 enable_testing()
-add_test(NAME selftest COMMAND apex --selftest)
+add_test(NAME selftest COMMAND sinter --selftest)
 
 #[[
 # standard build command

@@ -1,10 +1,10 @@
 // source/inflate.h
-// Implementation of Inflate for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Inflate for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_INFLATE_H
-#define APEX_INFLATE_H
+#ifndef SINTER_INFLATE_H
+#define SINTER_INFLATE_H
 
 #include <stdbool.h>
 #include <stddef.h>

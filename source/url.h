@@ -1,10 +1,10 @@
 // source/url.h
-// Implementation of URL for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of URL for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_URL_H
-#define APEX_URL_H
+#ifndef SINTER_URL_H
+#define SINTER_URL_H
 
 #include <stdbool.h>
 #include <stddef.h>

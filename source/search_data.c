@@ -1,6 +1,6 @@
 // source/search_data.c
-// Implementation of Search Data for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Search Data for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "search.h"

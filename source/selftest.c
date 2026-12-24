@@ -1,6 +1,6 @@
 // source/selftest.c
-// Implementation of Selftest for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Selftest for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "selftest.h"
@@ -118,7 +118,7 @@ static void test_aes(void) {
     uint8_t iv[12], tag[16], out[64];
     for (int i = 0; i < 12; i++) iv[i] = (uint8_t)(0xA0 + i);
     crypto_gcm_init(&gcm, key, 16);
-    const char* msg = "apex gcm selftest payload";
+    const char* msg = "sinter gcm selftest payload";
     size_t mlen = strlen(msg);
     crypto_gcm_encrypt(&gcm, iv, (const uint8_t*)msg, mlen, (const uint8_t*)"aad", 3, out, tag);
     uint8_t back[64];
@@ -257,7 +257,7 @@ static void test_inflate(void) {
                 break;
             }
     check(ok && out.len == 1780 &&
-              util_starts_with(apx_cstr(&out), "Apex Search inflate selftest payload.") && end_ok &&
+              util_starts_with(apx_cstr(&out), "Sinter Search inflate selftest payload.") && end_ok &&
               (unsigned char)out.data[1520] == 0 && (unsigned char)out.data[1520 + 255] == 255,
           "gzip decode (dynamic huffman, stored bytes 0..255)", "");
     apx_str_free(&out);
@@ -395,9 +395,9 @@ static void test_json(void) {
 static void test_util(void) {
     printf("util: base64 / strings\n");
     apx_str a = {0}, b = {0};
-    util_base64_encode(&a, "Apex Search!", strlen("Apex Search!"));
+    util_base64_encode(&a, "Sinter Search!", strlen("Sinter Search!"));
     util_base64_decode(&b, apx_cstr(&a), false);
-    check(strcmp(apx_cstr(&b), "Apex Search!") == 0, "base64 roundtrip", "");
+    check(strcmp(apx_cstr(&b), "Sinter Search!") == 0, "base64 roundtrip", "");
     apx_str_free(&b);
     util_base64_decode(&b, "aHR0cHM6Ly9ydXN0LWxhbmcub3JnLw", true);
     check(strcmp(apx_cstr(&b), "https://rust-lang.org/") == 0, "base64url decode", "");
@@ -1615,7 +1615,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "sinter", 1000, 3, 20, 0);
         check(fb.launched.n == 3 && strcmp(apx_cstr(&fb.launched.items[0]), "brave@1:7000") == 0 &&
                   strcmp(apx_cstr(&fb.launched.items[1]), "duckduckgo@1:7000") == 0 &&
                   strcmp(apx_cstr(&fb.launched.items[2]), "startpage@1:7000") == 0,
@@ -1647,7 +1647,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "sinter", 1000, 3, 20, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         fail_outcome(&o, "blocked page");
@@ -1683,7 +1683,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "sinter", 1000, 3, 20, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         fail_outcome(&o, "x");
@@ -1714,7 +1714,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 2, 20, 0);
+        search_runner_start(&r, ENGINES_WEB, "sinter", 1000, 2, 20, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         fail_outcome(&o, "x");
@@ -1744,7 +1744,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 30, 0);
+        search_runner_start(&r, ENGINES_WEB, "sinter", 1000, 3, 30, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         ok_outcome(&o, 0);
@@ -1775,7 +1775,7 @@ static void test_runner(void) {
         fb_init(&fb);
         search_runner r;
         search_runner_init(&r, &fb.base);
-        search_runner_start(&r, ENGINES_WEB, "apex", 1000, 3, 4, 0);
+        search_runner_start(&r, ENGINES_WEB, "sinter", 1000, 3, 4, 0);
         engines_outcome o;
         engines_outcome_init(&o);
         ok_outcome(&o, 10);
@@ -1927,14 +1927,14 @@ static void test_result_json(void) {
         r.attempts[r.attempts_n++] = a;
 
         apx_str j = {0};
-        search_result_json(&j, "apex \"q\"", &r, 20, false);
+        search_result_json(&j, "sinter \"q\"", &r, 20, false);
         check(strcmp(apx_cstr(&j),
-                     "{\"ok\":true,\"query\":\"apex \\\"q\\\"\",\"kind\":\"web\",\"engine\":\"brave\",\"tier\":1,"
+                     "{\"ok\":true,\"query\":\"sinter \\\"q\\\"\",\"kind\":\"web\",\"engine\":\"brave\",\"tier\":1,"
                      "\"elapsed_ms\":812,\"results\":[{\"type\":\"web\",\"title\":\"A & \\\"B\\\"\","
                      "\"url\":\"https://a.com/x?y=1&z=2\",\"display_url\":\"a.com\","
                      "\"description\":\"snip\\nline\"}]}") == 0,
               "success envelope matches the CLI format", "");
-        search_result_json(&j, "apex", &r, 20, true);
+        search_result_json(&j, "sinter", &r, 20, true);
         check(util_contains(apx_cstr(&j), ",\"attempts\":[{\"engine\":\"brave\",\"tier\":1,"),
               "attempts trace appended for the page", "");
         apx_str_free(&j);
@@ -2021,11 +2021,11 @@ static void test_result_json(void) {
         search_result r;
         search_result_init(&r);
         apx_str j = {0};
-        search_result_json(&j, "apex", &r, 20, false);
+        search_result_json(&j, "sinter", &r, 20, false);
         check(strcmp(apx_cstr(&j), "{\"ok\":false,\"error\":\"no results\"}") == 0,
               "empty error maps to 'no results' like the CLI", "");
         apx_str_assign_c(&r.error, "all tiers failed after 3 cycle(s)");
-        search_result_json(&j, "apex", &r, 20, false);
+        search_result_json(&j, "sinter", &r, 20, false);
         check(strcmp(apx_cstr(&j), "{\"ok\":false,\"error\":\"all tiers failed after 3 cycle(s)\"}") == 0,
               "error envelope matches the CLI format", "");
         apx_str_free(&j);
@@ -2035,7 +2035,7 @@ static void test_result_json(void) {
 
 // run every test group and print the pass/fail tally
 int selftest_run_all(void) {
-    printf("Apex Search selftest\n====================\n");
+    printf("Sinter Search selftest\n====================\n");
     test_sha();
     test_aes();
     test_chacha();

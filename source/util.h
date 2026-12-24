@@ -1,10 +1,10 @@
 // source/util.h
-// Implementation of Util for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Util for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_UTIL_H
-#define APEX_UTIL_H
+#ifndef SINTER_UTIL_H
+#define SINTER_UTIL_H
 
 #include <stdbool.h>
 #include <stddef.h>

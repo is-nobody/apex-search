@@ -1,6 +1,6 @@
 <div align="center">
  <picture>
- <img alt="Apex Search" src="resources/apex-search-logo.svg" width="75%">
+ <img alt="Sinter Search" src="resources/sinter-search-logo.svg" width="75%">
  </picture>
 </div>
 
@@ -8,9 +8,9 @@
 ![Language](https://img.shields.io/badge/Language-C-blue)
 ![Available](https://img.shields.io/badge/Available-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WASM-red)
 
-This is the official repository for [Apex Search](https://github.com/is-nobody/apex-search) — a tiered meta-search engine over public search engines. No APIs, no ads, no keys.
+This is the official repository for [Sinter Search](https://github.com/is-nobody/sinter-search) — a tiered meta-search engine over public search engines. No APIs, no ads, no keys.
 
-## Why Apex Search?
+## Why Sinter Search?
 - **Privacy by Design:** Every engine attempt starts from a fresh, coherent browser persona (User-Agent, client hints, Accept-Language, platform) drawn from real entropy. No cookie ever outlives its own request. Nothing links one search to the next.
 
 - **Tiered Fallback Race:** Three tiers of engines fire in parallel with staggered windows. Whichever engine answers first wins — automatic fallback ensures results even when individual engines are blocked or slow.
@@ -26,8 +26,8 @@ This is the official repository for [Apex Search](https://github.com/is-nobody/a
 Build the bleeding-edge version directly from the repository:
 
 ```bash
-git clone https://github.com/is-nobody/apex-search.git
-cd apex-search
+git clone https://github.com/is-nobody/sinter-search.git
+cd sinter-search
 cmake -S . -B build/ -DCMAKE_BUILD_TYPE=Release
 cmake --build build/ --parallel
 ```
@@ -51,14 +51,14 @@ Tiers fire on a strict stagger; whichever engine answers first wins:
 After tier 3, the cycle loops back to tier 1 (up to `--cycles` times).
 
 ## Getting Help
-See [Issues](https://github.com/is-nobody/apex-search/issues) for bug reports and feature requests.
+See [Issues](https://github.com/is-nobody/sinter-search/issues) for bug reports and feature requests.
 
 ## Contributing
-Apex Search is created and maintained by one person, but contributions are welcome!
+Sinter Search is created and maintained by one person, but contributions are welcome!
 
 Please see [contributing](contributing.md) and remember about [Code of Conduct](code_of_conduct.md).
 
 ## License
-Apex Search is distributed under the terms of the MIT license.
+Sinter Search is distributed under the terms of the MIT license.
 
 See [license](license) for details.

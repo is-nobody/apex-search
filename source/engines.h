@@ -1,9 +1,9 @@
 // source/engines.h
-// Implementation of Engines for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Engines for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
-#ifndef APEX_ENGINES_H
-#define APEX_ENGINES_H
+#ifndef SINTER_ENGINES_H
+#define SINTER_ENGINES_H
 
 #include <stdbool.h>
 #include <stddef.h>

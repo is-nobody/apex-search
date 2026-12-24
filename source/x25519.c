@@ -1,6 +1,6 @@
 // source/x25519.c
-// Implementation of X25519 for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of X25519 for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "x25519.h"

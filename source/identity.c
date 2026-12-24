@@ -1,6 +1,6 @@
 // source/identity.c
-// Implementation of Identity for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Identity for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "identity.h"
@@ -78,11 +78,11 @@ const int* identity_chrome_majors(size_t* n) {
     return kChromeMajors;
 }
 
-// true unless APEX_PRIVACY is set to "off"; the lookup is cached in a static
+// true unless SINTER_PRIVACY is set to "off"; the lookup is cached in a static
 bool identity_enabled(void) {
     static int cached = -1;
     if (cached < 0) {
-        const char* e = getenv("APEX_PRIVACY");
+        const char* e = getenv("SINTER_PRIVACY");
         cached = (e && util_iequals(e, "off")) ? 0 : 1;
     }
     return cached != 0;

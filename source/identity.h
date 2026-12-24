@@ -1,10 +1,10 @@
 // source/identity.h
-// Implementation of Identity for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Identity for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_IDENTITY_H
-#define APEX_IDENTITY_H
+#ifndef SINTER_IDENTITY_H
+#define SINTER_IDENTITY_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -41,7 +41,7 @@ const int* identity_chrome_majors(size_t* n);
 // deterministically derives a full persona from a 64-bit seed
 void identity_persona_from_seed(identity_persona* out, uint64_t seed);
 
-// true unless APEX_PRIVACY=off is set in the environment
+// true unless SINTER_PRIVACY=off is set in the environment
 bool identity_enabled(void);
 
 #endif

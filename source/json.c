@@ -1,6 +1,6 @@
 // source/json.c
-// Implementation of JSON for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of JSON for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "json.h"
@@ -157,7 +157,7 @@ static bool jp_parse_string(json_parser* p, apx_str* out) {
 static json_value* json_new(json_type t) {
     json_value* v = (json_value*)calloc(1, sizeof *v);
     if (!v) {
-        fprintf(stderr, "apex: out of memory\n");
+        fprintf(stderr, "sinter: out of memory\n");
         abort();                                   // no recovery possible
     }
     v->type = t;
@@ -204,7 +204,7 @@ static json_value* jp_parse_object(json_parser* p, size_t depth) {
             v->obj_cap = v->obj_cap ? v->obj_cap * 2 : 8;
             v->obj = (json_member*)realloc(v->obj, v->obj_cap * sizeof(json_member));
             if (!v->obj) {
-                fprintf(stderr, "apex: out of memory\n");
+                fprintf(stderr, "sinter: out of memory\n");
                 abort();
             }
         }
@@ -248,7 +248,7 @@ static json_value* jp_parse_array(json_parser* p, size_t depth) {
             v->arr_cap = v->arr_cap ? v->arr_cap * 2 : 8;
             v->arr = (json_value**)realloc(v->arr, v->arr_cap * sizeof(json_value*));
             if (!v->arr) {
-                fprintf(stderr, "apex: out of memory\n");
+                fprintf(stderr, "sinter: out of memory\n");
                 abort();
             }
         }
@@ -527,7 +527,7 @@ bool json_add_field(json_value* obj, const char* key, json_value* v) {
         obj->obj_cap = obj->obj_cap ? obj->obj_cap * 2 : 8;
         obj->obj = (json_member*)realloc(obj->obj, obj->obj_cap * sizeof(json_member));
         if (!obj->obj) {
-            fprintf(stderr, "apex: out of memory\n");
+            fprintf(stderr, "sinter: out of memory\n");
             abort();
         }
     }
@@ -548,7 +548,7 @@ bool json_push_item(json_value* arr, json_value* v) {
         arr->arr_cap = arr->arr_cap ? arr->arr_cap * 2 : 8;
         arr->arr = (json_value**)realloc(arr->arr, arr->arr_cap * sizeof(json_value*));
         if (!arr->arr) {
-            fprintf(stderr, "apex: out of memory\n");
+            fprintf(stderr, "sinter: out of memory\n");
             abort();
         }
     }

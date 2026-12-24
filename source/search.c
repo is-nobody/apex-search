@@ -1,6 +1,6 @@
 // source/search.c
-// Implementation of Search for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Search for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "search.h"

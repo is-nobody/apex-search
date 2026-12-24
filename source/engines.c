@@ -1,6 +1,6 @@
 // source/engines.c
-// Implementation of Engines for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Engines for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 #include "engines.h"
 
@@ -489,8 +489,8 @@ static void resolve_brave_cloak(apx_str* out, const char* u) {
     }
     apx_mutex_unlock(&g_cloak_mu);
 
-    if (target.len && getenv("APEX_DEBUG_HTTP"))  // debug tracing when enabled
-        fprintf(stderr, "[apex-cloak] %s -> %s\n", u, apx_cstr(&target));
+    if (target.len && getenv("SINTER_DEBUG_HTTP"))  // debug tracing when enabled
+        fprintf(stderr, "[sinter-cloak] %s -> %s\n", u, apx_cstr(&target));
     apx_str_assign(out, apx_cstr(&target), target.len);  // hand back the destination
     apx_str_free(&target);
 }
@@ -4515,9 +4515,9 @@ bool engines_supports_videos(const char* engine_id) {
     return find_scraper(engine_id, ENGINES_VIDEOS) != NULL;  // table hit check
 }
 
-// optionally writes a response body to APEX_DUMP_DIR for debugging
+// optionally writes a response body to SINTER_DUMP_DIR for debugging
 static void dump_response(const char* engine, const char* tag, const http_response* r) {
-    const char* dir = getenv("APEX_DUMP_DIR");
+    const char* dir = getenv("SINTER_DUMP_DIR");
     if (!dir || !*dir) return;                     // dumping disabled
     static volatile long counter = 0;              // unique file counter
     long id = apx_atomic_add_long(&counter, 1);    // atomic increment
@@ -4526,7 +4526,7 @@ static void dump_response(const char* engine, const char* tag, const http_respon
     FILE* f = fopen(path, "wb");
     if (!f) return;                                // cannot open: skip
     // header comment with engine, tag, url, status, error
-    fprintf(f, "<!-- apex dump engine=%s tag=%s url=%s status=%d error=%s elapsed=%lldms -->\n",
+    fprintf(f, "<!-- sinter dump engine=%s tag=%s url=%s status=%d error=%s elapsed=%lldms -->\n",
             engine, tag, apx_cstr(&r->final_url), r->status, apx_cstr(&r->error),
             (long long)r->elapsed_ms);
     fwrite(r->body.data, 1, r->body.len, f);       // raw body bytes

@@ -1,10 +1,10 @@
 // source/h2.h
-// Implementation of HTTP/2 for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of HTTP/2 for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_H2_H
-#define APEX_H2_H
+#ifndef SINTER_H2_H
+#define SINTER_H2_H
 
 #include <stdbool.h>
 #include <stddef.h>

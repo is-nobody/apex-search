@@ -1,6 +1,6 @@
 // source/search_runner.c
-// Implementation of Search Runner for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Search Runner for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "search_runner.h"

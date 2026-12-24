@@ -1,10 +1,10 @@
 // source/http.h
-// Implementation of HTTP for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of HTTP for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_HTTP_H
-#define APEX_HTTP_H
+#ifndef SINTER_HTTP_H
+#define SINTER_HTTP_H
 
 #include <stdbool.h>
 #include <stddef.h>

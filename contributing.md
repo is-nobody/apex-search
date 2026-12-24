@@ -1,8 +1,8 @@
-# Contributing to Apex Search
+# Contributing to Sinter Search
 ![Platform](https://img.shields.io/badge/Platform-GitHub-green)
-![Apex](https://img.shields.io/badge/Apex-Search-blue)
+![Sinter](https://img.shields.io/badge/Sinter-Search-blue)
 
-Thank you for your interest in contributing to Apex Search! This guide will help you understand our development process and how to submit changes effectively. Whether you're fixing a typo or adding a new engine, your contribution matters.
+Thank you for your interest in contributing to Sinter Search! This guide will help you understand our development process and how to submit changes effectively. Whether you're fixing a typo or adding a new engine, your contribution matters.
 
 Please note that by participating in this project, you agree to abide by our [Code of Conduct](code_of_conduct.md). We expect all contributors to help us maintain a welcoming and respectful community.
 
@@ -21,7 +21,7 @@ Please note that by participating in this project, you agree to abide by our [Co
 - [What Makes a Good Contribution](#what-makes-a-good-contribution)
 
 ## License
-By contributing to Apex Search, you agree that your contributions will be licensed under the [MIT License](license). You still own your code. However, you allow the project to use, modify, and distribute it forever, anywhere in the world, without excluding anyone else from using it too.
+By contributing to Sinter Search, you agree that your contributions will be licensed under the [MIT License](license). You still own your code. However, you allow the project to use, modify, and distribute it forever, anywhere in the world, without excluding anyone else from using it too.
 
 ## Development Setup
 ### Prerequisites
@@ -38,14 +38,14 @@ Create your own copy of the project:
 2. Clone your fork locally:
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/apex-search.git
-cd apex-search
+git clone https://github.com/YOUR-USERNAME/sinter-search.git
+cd sinter-search
 ```
 
 3. Add the original repository as upstream (to keep your fork updated):
 
 ```bash
-git remote add upstream https://github.com/is-nobody/apex-search
+git remote add upstream https://github.com/is-nobody/sinter-search
 ```
 
 4. Create a new branch for your work:
@@ -93,8 +93,8 @@ Branch naming examples:
 ## Finding a Task
 Before making changes, check these places:
 
-- [Issues](https://github.com/is-nobody/apex-search/issues) — Look for issues
-- [Discussions](https://github.com/is-nobody/apex-search/discussions) — Ask questions or suggest ideas
+- [Issues](https://github.com/is-nobody/sinter-search/issues) — Look for issues
+- [Discussions](https://github.com/is-nobody/sinter-search/discussions) — Ask questions or suggest ideas
 
 ## Code Style Rules
 ### C11 Code Style
@@ -120,8 +120,8 @@ Every source file starts with:
 
 ```c
 // source/module_name.c
-// Implementation of Module Name for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Module Name for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 ```
 
@@ -145,7 +145,7 @@ Keep commits focused: one logical change per commit with its type prefix.
 
 ## Using AI Agents
 ### Project Policy
-Apex Search permits the use of AI tools to accelerate development, but with restrictions.
+Sinter Search permits the use of AI tools to accelerate development, but with restrictions.
 
 ### Usage Rules
 - **Code Review:** You bear full responsibility for the quality and correctness of AI-generated code
@@ -179,8 +179,8 @@ git checkout -b feature/your-feature
 ### Code Navigation Tips
 - Start with `source/main.c` to understand the CLI entry point and argument flow
 - Look at `source/engines.c` to see how existing engines are structured before adding a new one
-- Use `APEX_DEBUG_HTTP=1` for verbose HTTP tracing (remove before committing)
-- Use `APEX_DUMP_DIR=/tmp/apex` to dump raw engine responses for offline parser development
+- Use `SINTER_DEBUG_HTTP=1` for verbose HTTP tracing (remove before committing)
+- Use `SINTER_DUMP_DIR=/tmp/sinter` to dump raw engine responses for offline parser development
 - Check `source/selftest.c` to understand how each module is tested
 - Look at `source/search_runner.c` for the WASM-compatible event-driven tier machine
 
@@ -191,7 +191,7 @@ Build and run the selftest suite:
 ```bash
 cmake -S . -B build/ -DCMAKE_BUILD_TYPE=Release
 cmake --build build/ --parallel
-./build/apex --selftest
+./build/sinter --selftest
 ```
 
 Or via CTest:
@@ -205,7 +205,7 @@ ctest --output-on-failure
 If you have a captured HTML response saved to a file:
 
 ```bash
-./build/apex --parse-sample brave captured_page.html
+./build/sinter --parse-sample brave captured_page.html
 ```
 
 ### Writing Tests
@@ -296,7 +296,7 @@ Maintainers will review your code:
 - Implement missing HTTP/2 frame handling edge cases
 
 ## Thank You!
-Your contributions make Apex Search better for everyone.
+Your contributions make Sinter Search better for everyone.
 
 Remember:
 

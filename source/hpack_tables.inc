@@ -1,6 +1,6 @@
 // source/hpack_tables.inc
-// Implementation of HPACK tables for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of HPACK tables for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 // static hpack table entry as defined in rfc 7541 appendix a

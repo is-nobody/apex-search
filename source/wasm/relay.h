@@ -1,6 +1,6 @@
 // source/wasm/relay.h
-// Implementation of WASM relay for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of WASM relay for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #ifndef WASM_RELAY_H

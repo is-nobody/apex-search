@@ -1,6 +1,6 @@
 // source/net.c
-// Implementation of Net for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Net for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "net.h"

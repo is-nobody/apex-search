@@ -1,6 +1,6 @@
 // source/util.c
-// Implementation of Util for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Util for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "util.h"
@@ -23,7 +23,7 @@
 #endif
 
 #ifdef __EMSCRIPTEN__
-extern char* (*apex_random_hex_hook)(void);   // host hook supplying hex randomness
+extern char* (*sinter_random_hex_hook)(void);   // host hook supplying hex randomness
 #endif
 
 // global flag disabling ansi color output
@@ -31,7 +31,7 @@ bool util_g_no_color = false;
 
 // reports out of memory and aborts the process
 void apx_oom(void) {
-    fprintf(stderr, "apex: out of memory\n");    // last message before dying
+    fprintf(stderr, "sinter: out of memory\n");    // last message before dying
     abort();                                     // no recovery possible
 }
 
@@ -667,7 +667,7 @@ void util_random_bytes(void* out, size_t n) {
 #ifdef __EMSCRIPTEN__
     size_t done = 0;
     while (done < n) {
-        char* hexPtr = apex_random_hex_hook ? apex_random_hex_hook() : NULL;  // host randomness
+        char* hexPtr = sinter_random_hex_hook ? sinter_random_hex_hook() : NULL;  // host randomness
         if (!hexPtr) break;                       // hook missing, fall through
         size_t hexLen = strlen(hexPtr);
         for (size_t i = 0; i + 1 < hexLen && done < n; i += 2, done++) {

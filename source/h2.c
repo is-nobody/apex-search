@@ -1,6 +1,6 @@
 // source/h2.c
-// Implementation of HTTP/2 for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of HTTP/2 for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "h2.h"
@@ -651,11 +651,11 @@ static bool exchange_once(h2_conn* conn, const char* scheme, const char* method,
             hpack_encode_literal(&block, "content-length", lenbuf);  // explicit body length
         }
         uint8_t flags = FLAG_END_HEADERS | (body_len == 0 ? FLAG_END_STREAM : 0);  // half-close
-        if (getenv("APEX_DEBUG_HTTP")) {           // verbose request logging behind env flag
-            fprintf(stderr, "[apex-h2] >>> %s https://%s%s (stream %u)\n", method,
+        if (getenv("SINTER_DEBUG_HTTP")) {           // verbose request logging behind env flag
+            fprintf(stderr, "[sinter-h2] >>> %s https://%s%s (stream %u)\n", method,
                     apx_cstr(&conn->host), target, stream);
             for (size_t i = 0; i < headers->n; i++)
-                fprintf(stderr, "[apex-h2] >>> %s: %s\n", apx_cstr(&headers->items[i].key),
+                fprintf(stderr, "[sinter-h2] >>> %s: %s\n", apx_cstr(&headers->items[i].key),
                         apx_cstr(&headers->items[i].val));
         }
         if (!fr_send_frame(&f, FT_HEADERS, flags, stream, block.data, block.len)) {
@@ -870,8 +870,8 @@ static bool exchange_once(h2_conn* conn, const char* scheme, const char* method,
             goto done;
         }
         for (size_t i = 0; i < decoded.n; i++) {
-            if (getenv("APEX_DEBUG_HTTP"))           // verbose response logging
-                fprintf(stderr, "[apex-h2] %s: %s\n", apx_cstr(&decoded.items[i].key),
+            if (getenv("SINTER_DEBUG_HTTP"))           // verbose response logging
+                fprintf(stderr, "[sinter-h2] %s: %s\n", apx_cstr(&decoded.items[i].key),
                         apx_cstr(&decoded.items[i].val));
             if (strcmp(apx_cstr(&decoded.items[i].key), ":status") == 0) {
                 out->status = atoi(apx_cstr(&decoded.items[i].val));  // pseudo header is the code
@@ -938,8 +938,8 @@ bool h2_exchange(h2_conn* conn, const char* host, uint16_t port, const char* sch
         return true;
     }
     if (reused && out->status == 0) {               // died before any response: stale session
-        if (getenv("APEX_DEBUG_HTTP"))
-            fprintf(stderr, "[apex-h2] stale reused connection (%s); reconnecting\n",
+        if (getenv("SINTER_DEBUG_HTTP"))
+            fprintf(stderr, "[sinter-h2] stale reused connection (%s); reconnecting\n",
                     apx_cstr(&out->error));
         h2_conn_close(conn);                        // drop the dead connection
         apx_str_assign_c(&conn->host, host);

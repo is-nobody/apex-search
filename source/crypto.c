@@ -1,6 +1,6 @@
 // source/crypto.c
-// Implementation of Crypto for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Crypto for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "crypto.h"

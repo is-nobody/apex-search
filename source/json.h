@@ -1,10 +1,10 @@
 // source/json.h
-// Implementation of JSON for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of JSON for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_JSON_H
-#define APEX_JSON_H
+#ifndef SINTER_JSON_H
+#define SINTER_JSON_H
 
 #include <stdbool.h>
 #include <stddef.h>

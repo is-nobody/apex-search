@@ -1,10 +1,10 @@
 // source/search_runner.h
-// Implementation of Search Runner for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Search Runner for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_SEARCH_RUNNER_H
-#define APEX_SEARCH_RUNNER_H
+#ifndef SINTER_SEARCH_RUNNER_H
+#define SINTER_SEARCH_RUNNER_H
 
 #include <stdbool.h>
 #include <stddef.h>

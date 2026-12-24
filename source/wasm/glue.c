@@ -1,6 +1,6 @@
 // source/wasm/glue.c
-// Implementation of WASM glue for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of WASM glue for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include <emscripten.h>
@@ -19,11 +19,11 @@
 #include "util.h"
 #include "wasm/relay.h"
 
-EM_JS_DEPS(apexw, "$UTF8ToString,$stringToNewUTF8");  // js string helpers imported into wasm
+EM_JS_DEPS(sinterw, "$UTF8ToString,$stringToNewUTF8");  // js string helpers imported into wasm
 
 // js-side entropy: 16 crypto-random bytes as hex; the browser supplies the
 // randomness so the wasm build needs no host prng
-static EM_JS(char*, apexw_random_hex_impl, (void), {
+static EM_JS(char*, sinterw_random_hex_impl, (void), {
     var hex = '';
     try {
         var bytes = new Uint8Array(16);
@@ -40,55 +40,55 @@ static EM_JS(char*, apexw_random_hex_impl, (void), {
 });
 
 // call the js implementation above
-static char* apex_random_hex(void) { return apexw_random_hex_impl(); }
+static char* sinter_random_hex(void) { return sinterw_random_hex_impl(); }
 
 // overridable hook so tests can pin deterministic hex output
-char* (*apex_random_hex_hook)(void) = apex_random_hex;
+char* (*sinter_random_hex_hook)(void) = sinter_random_hex;
 
 // forward a spawn-attempt request to the js host hooks; kind is "web",
 // "images" or "videos" so pre-images hosts that ignore the extra argument
 // keep working
-EM_JS(void, apexw_spawn_attempt_js, (int id, const char* engine, int tier,
+EM_JS(void, sinterw_spawn_attempt_js, (int id, const char* engine, int tier,
                                     const char* query, int budgetMs, int kind), {
-    var hooks = Module['apexSearchHooks'] || {};
+    var hooks = Module['sinterSearchHooks'] || {};
     if (hooks.onSpawnAttempt)
         hooks.onSpawnAttempt(id, UTF8ToString(engine), tier, UTF8ToString(query), budgetMs,
                              kind === 1 ? 'images' : kind === 2 ? 'videos' : 'web');
 });
 
 // forward a timer arm to the js host hooks
-EM_JS(void, apexw_set_timer_js, (int id, int delayMs), {
-    var hooks = Module['apexSearchHooks'] || {};
+EM_JS(void, sinterw_set_timer_js, (int id, int delayMs), {
+    var hooks = Module['sinterSearchHooks'] || {};
     if (hooks.onSetTimer) hooks.onSetTimer(id, delayMs);
 });
 
 // forward a timer clear to the js host hooks
-EM_JS(void, apexw_clear_timers_js, (void), {
-    var hooks = Module['apexSearchHooks'] || {};
+EM_JS(void, sinterw_clear_timers_js, (void), {
+    var hooks = Module['sinterSearchHooks'] || {};
     if (hooks.onClearTimers) hooks.onClearTimers();
 });
 
 // forward the final result json to the js host hooks
-EM_JS(void, apexw_emit_result_js, (const char* json), {
-    var hooks = Module['apexSearchHooks'] || {};
+EM_JS(void, sinterw_emit_result_js, (const char* json), {
+    var hooks = Module['sinterSearchHooks'] || {};
     if (hooks.onEmitResult) hooks.onEmitResult(UTF8ToString(json));
 });
 
 // forward one finished attempt json to the js host hooks
-EM_JS(void, apexw_attempt_progress_js, (const char* json), {
-    var hooks = Module['apexSearchHooks'] || {};
+EM_JS(void, sinterw_attempt_progress_js, (const char* json), {
+    var hooks = Module['sinterSearchHooks'] || {};
     if (hooks.onAttemptProgress) hooks.onAttemptProgress(UTF8ToString(json));
 });
 
 // log a debug line to the js console when the host wants it
-EM_JS(void, apexw_log_js, (const char* msg), {
-    var hooks = Module['apexSearchHooks'] || {};
-    if (hooks.debug) console.log('[apex-wasm]', UTF8ToString(msg));
+EM_JS(void, sinterw_log_js, (const char* msg), {
+    var hooks = Module['sinterSearchHooks'] || {};
+    if (hooks.debug) console.log('[sinter-wasm]', UTF8ToString(msg));
 });
 
 // relay one http exchange through the js hook, json in and json out
-EM_JS(char*, apexw_relay_http_js, (const char* reqJson), {
-    var hooks = Module['apexSearchHooks'] || {};
+EM_JS(char*, sinterw_relay_http_js, (const char* reqJson), {
+    var hooks = Module['sinterSearchHooks'] || {};
     if (!hooks.onRelayHttp)
         return stringToNewUTF8('{"ok":false,"error":"relay hook missing"}');
     var resp = hooks.onRelayHttp(UTF8ToString(reqJson));
@@ -99,31 +99,31 @@ EM_JS(char*, apexw_relay_http_js, (const char* reqJson), {
 static void host_spawn_attempt(void* ud, int attempt_id, const char* engine, int tier,
                                const char* query, int budget_ms, engines_kind kind) {
     (void)ud;  // userdata is unused, hooks read module globals
-    apexw_spawn_attempt_js(attempt_id, engine, tier, query, budget_ms, (int)kind);
+    sinterw_spawn_attempt_js(attempt_id, engine, tier, query, budget_ms, (int)kind);
 }
 
 // forward the backend timer arm into its js hook
 static void host_set_timer(void* ud, int timer_id, int64_t delay_ms) {
     (void)ud;  // userdata is unused, hooks read module globals
-    apexw_set_timer_js(timer_id, (int)delay_ms);
+    sinterw_set_timer_js(timer_id, (int)delay_ms);
 }
 
 // forward the backend timer clear into its js hook
 static void host_clear_timers(void* ud) {
     (void)ud;  // userdata is unused, hooks read module globals
-    apexw_clear_timers_js();
+    sinterw_clear_timers_js();
 }
 
 // forward the backend result emission into its js hook
 static void host_emit_result(void* ud, const char* json) {
     (void)ud;  // userdata is unused, hooks read module globals
-    apexw_emit_result_js(json);
+    sinterw_emit_result_js(json);
 }
 
 // forward the backend attempt progress into its js hook
 static void host_attempt_progress(void* ud, const char* json) {
     (void)ud;  // userdata is unused, hooks read module globals
-    apexw_attempt_progress_js(json);
+    sinterw_attempt_progress_js(json);
 }
 
 // the backend vtable the runner uses: every callback lands in a js hook
@@ -361,10 +361,10 @@ bool wasm_relay_exchange(const char* scheme, const char* host, const char* port,
     apx_str_append_c(&log, " bytes, ");
     apx_str_append_int(&log, timeout_ms);
     apx_str_append_c(&log, "ms)");
-    apexw_log_js(apx_cstr(&log));
+    sinterw_log_js(apx_cstr(&log));
     apx_str_free(&log);
 
-    char* resp_ptr = apexw_relay_http_js(apx_cstr(&req));  // call the js hook
+    char* resp_ptr = sinterw_relay_http_js(apx_cstr(&req));  // call the js hook
     apx_str_free(&req);
     if (!resp_ptr) {
         apx_str_assign_c(err, "relay: no response");  // hook missing or crashed
@@ -396,7 +396,7 @@ bool wasm_relay_exchange(const char* scheme, const char* host, const char* port,
 }
 
 // begin a search from js; attempts come back via the host hooks
-int apex_search_start(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
+int sinter_search_start(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
     if (!query || !*query) return -1;  // reject empty queries
     ensure_runner_init();
     search_runner_start(&g_runner, ENGINES_WEB, query, tier_timeout_ms, max_cycles, limit,
@@ -405,7 +405,7 @@ int apex_search_start(const char* query, int tier_timeout_ms, int max_cycles, in
 }
 
 // begin an image search from js; attempts come back via the host hooks
-int apex_search_start_images(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
+int sinter_search_start_images(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
     if (!query || !*query) return -1;  // reject empty queries
     ensure_runner_init();
     search_runner_start(&g_runner, ENGINES_IMAGES, query, tier_timeout_ms, max_cycles, limit,
@@ -414,7 +414,7 @@ int apex_search_start_images(const char* query, int tier_timeout_ms, int max_cyc
 }
 
 // begin a video search from js; attempts come back via the host hooks
-int apex_search_start_videos(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
+int sinter_search_start_videos(const char* query, int tier_timeout_ms, int max_cycles, int limit) {
     if (!query || !*query) return -1;  // reject empty queries
     ensure_runner_init();
     search_runner_start(&g_runner, ENGINES_VIDEOS, query, tier_timeout_ms, max_cycles, limit,
@@ -423,13 +423,13 @@ int apex_search_start_videos(const char* query, int tier_timeout_ms, int max_cyc
 }
 
 // deliver an armed timer tick from js
-void apex_search_timer(int timer_id) {
+void sinter_search_timer(int timer_id) {
     ensure_runner_init();
     search_runner_on_timer(&g_runner, timer_id, util_steady_ms());
 }
 
 // deliver a finished attempt outcome from js
-int apex_search_attempt_done(int attempt_id, const char* outcome_json) {
+int sinter_search_attempt_done(int attempt_id, const char* outcome_json) {
     if (!outcome_json) return -1;  // the payload is required
     engines_outcome out;
     engines_outcome_init(&out);
@@ -445,13 +445,13 @@ int apex_search_attempt_done(int attempt_id, const char* outcome_json) {
 }
 
 // abort the running search from js
-void apex_search_cancel(void) {
+void sinter_search_cancel(void) {
     ensure_runner_init();
     search_runner_cancel(&g_runner, util_steady_ms());
 }
 
 // run one engine attempt synchronously and return its json; js frees it
-char* apex_attempt_run(const char* engine, const char* query, int budget_ms) {
+char* sinter_attempt_run(const char* engine, const char* query, int budget_ms) {
     if (!engine || !query) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
@@ -463,13 +463,13 @@ char* apex_attempt_run(const char* engine, const char* query, int budget_ms) {
     apx_str j = {0};
     outcome_json(&j, &out, util_steady_ms() - t0);
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with sinter_free
     apx_str_free(&j);
     return result;
 }
 
 // run one image attempt synchronously and return its json; js frees it
-char* apex_attempt_run_images(const char* engine, const char* query, int budget_ms) {
+char* sinter_attempt_run_images(const char* engine, const char* query, int budget_ms) {
     if (!engine || !query) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
@@ -481,13 +481,13 @@ char* apex_attempt_run_images(const char* engine, const char* query, int budget_
     apx_str j = {0};
     outcome_json(&j, &out, util_steady_ms() - t0);
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with sinter_free
     apx_str_free(&j);
     return result;
 }
 
 // run one video attempt synchronously and return its json; js frees it
-char* apex_attempt_run_videos(const char* engine, const char* query, int budget_ms) {
+char* sinter_attempt_run_videos(const char* engine, const char* query, int budget_ms) {
     if (!engine || !query) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
@@ -499,13 +499,13 @@ char* apex_attempt_run_videos(const char* engine, const char* query, int budget_
     apx_str j = {0};
     outcome_json(&j, &out, util_steady_ms() - t0);
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with sinter_free
     apx_str_free(&j);
     return result;
 }
 
 // parse a captured engine page and return its json; js frees it
-char* apex_parse_capture(const char* engine, const char* body) {
+char* sinter_parse_capture(const char* engine, const char* body) {
     if (!engine || !body) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
@@ -516,13 +516,13 @@ char* apex_parse_capture(const char* engine, const char* body) {
     apx_str j = {0};
     outcome_json(&j, &out, 0);  // no timing for a pure parse
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with sinter_free
     apx_str_free(&j);
     return result;
 }
 
 // parse a captured image page and return its json; js frees it
-char* apex_parse_capture_images(const char* engine, const char* body) {
+char* sinter_parse_capture_images(const char* engine, const char* body) {
     if (!engine || !body) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
@@ -533,13 +533,13 @@ char* apex_parse_capture_images(const char* engine, const char* body) {
     apx_str j = {0};
     outcome_json(&j, &out, 0);  // no timing for a pure parse
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with sinter_free
     apx_str_free(&j);
     return result;
 }
 
 // parse a captured video page and return its json; js frees it
-char* apex_parse_capture_videos(const char* engine, const char* body) {
+char* sinter_parse_capture_videos(const char* engine, const char* body) {
     if (!engine || !body) {  // caller must pass both
         static const char bad[] = "{\"ok\":false,\"error\":\"bad arguments\"}";
         return dup_cstring(bad, sizeof bad - 1);
@@ -550,18 +550,18 @@ char* apex_parse_capture_videos(const char* engine, const char* body) {
     apx_str j = {0};
     outcome_json(&j, &out, 0);  // no timing for a pure parse
     engines_outcome_free(&out);
-    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with apex_free
+    char* result = dup_cstring(apx_cstr(&j), j.len);  // freed with sinter_free
     apx_str_free(&j);
     return result;
 }
 
 // run the known-answer test suite from js
-int apex_selftest(void) { return selftest_run_all(); }
+int sinter_selftest(void) { return selftest_run_all(); }
 
 // version banner for the wasm build
-const char* apex_version(void) {
-    return "apex-search wasm (web + images + videos, engine parity with native build)";
+const char* sinter_version(void) {
+    return "sinter-search wasm (web + images + videos, engine parity with native build)";
 }
 
 // free a string the wasm side returned to js
-void apex_free(void* p) { free(p); }
+void sinter_free(void* p) { free(p); }

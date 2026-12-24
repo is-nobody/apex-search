@@ -1,6 +1,6 @@
 // source/tls.c
-// Implementation of TLS for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of TLS for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "tls.h"

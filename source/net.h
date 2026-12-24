@@ -1,10 +1,10 @@
 // source/net.h
-// Implementation of Net for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of Net for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
-#ifndef APEX_NET_H
-#define APEX_NET_H
+#ifndef SINTER_NET_H
+#define SINTER_NET_H
 
 #include <stdbool.h>
 #include <stddef.h>

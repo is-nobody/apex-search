@@ -1,6 +1,6 @@
 // source/html.c
-// Implementation of HTML for Apex Search
-// https://github.com/is-nobody/apex-search
+// Implementation of HTML for Sinter Search
+// https://github.com/is-nobody/sinter-search
 // MIT license
 
 #include "html.h"
@@ -482,7 +482,7 @@ bool html_document_parse(html_document* doc, const char* html_text, size_t sn) {
             stack_cap = stack_cap ? stack_cap * 2 : 32;                    \
             stack = (html_node**)realloc(stack, stack_cap * sizeof *stack); \
             if (!stack) {                                                  \
-                fprintf(stderr, "apex: out of memory\n");                  \
+                fprintf(stderr, "sinter: out of memory\n");                  \
                 abort();                                                   \
             }                                                              \
         }                                                                  \
